@@ -1,4 +1,4 @@
-# `gen_data_component` — GitHub Repository README
+# `gen_data_component` 
 ## By Anthony Matarazzo (c) 2026 MIT
 
 <div align="center">
@@ -25,7 +25,7 @@ One definition file → complete C++ component → cppux ABI bridge → ready to
 - **YAML → C++ code generation.** Describe your component once; emit the `.hpp`, `.cpp`, `_abi.cpp`, `describe.json`, `CMakeLists.txt`, and platform build script.
 - **Cross-platform build chain.** `gen_data_component.py` invokes **gcc**, **clang**, or **msvc** (vc) and targets **Linux**, **Windows**, or **macOS** — selectable per component or overridden on the command line.
 - **Multiple output artifacts.** Emit a static `.o`/`.lib`, a shared `.so`/`.dll`/`.dylib`, or a `cxb_vm` plugin — controlled from the YAML.
-- **Unified database facade.** Every emitted component embeds [`gencontainer.hpp`](include/gencontainer.hpp), which integrates:
+- **Unified database facade.** Every emitted component embeds [`gencontainer.hpp`](gencontainer.hpp), which integrates:
   - **MapDB** native storage (schemas and tables as *separate files*)
   - **Universal DB** drivers (`memory`, `sqlite`, `mysql`, `postgresql`, `oracle`, `csv`, `json`, `xml`, `yaml`, `ini`)
   - **Entity Editor** file import/export
@@ -62,11 +62,11 @@ The generated C++ links against the five subsystem headers in `include/`:
 
 | Header | Role |
 |---|---|
-| [`gencontainer.hpp`](include/gencontainer.hpp) | Unified facade: container, memory governor, formatting, publish, sync |
-| [`mapdb_store.hpp`](include/mapdb_store.hpp) | MapDB native storage (schemas + tables as separate files) |
-| [`universal_db.hpp`](include/universal_db.hpp) | Universal DB drivers (10 drivers behind one interface) |
-| [`entity_editor.hpp`](include/entity_editor.hpp) | CSV / JSON / XML / YAML / INI import and export |
-| [`webtable_system.hpp`](include/webtable_system.hpp) | WebTable text entities, visitor output, fuzzy matching, two-way sync |
+| [`gencontainer.hpp`](gencontainer.hpp) | Unified facade: container, memory governor, formatting, publish, sync |
+| [`mapdb_store.hpp`](mapdb_store.hpp) | MapDB native storage (schemas + tables as separate files) |
+| [`universal_db.hpp`](universal_db.hpp) | Universal DB drivers (10 drivers behind one interface) |
+| [`entity_editor.hpp`](entity_editor.hpp) | CSV / JSON / XML / YAML / INI import and export |
+| [`webtable_system.hpp`](webtable_system.hpp) | WebTable text entities, visitor output, fuzzy matching, two-way sync |
 
 ---
 
@@ -315,11 +315,11 @@ See `examples/` for complete definitions.
 
 | Example | Difficulty | What it teaches |
 |---|---|---|
-| [`greet.yaml`](examples/greet.yaml) | Easy | Minimal sync method, library component |
-| [`csv_stats.yaml`](examples/csv_stats.yaml) | Easy | File source, pure transform, ABI params |
-| [`settings_loader.yaml`](examples/settings_loader.yaml) | Intermediate | SQLite, two SQL sources, in-memory publish |
-| [`order_report.yaml`](examples/order_report.yaml) | Intermediate | MySQL server + auth, multi-table join, file publish |
-| [`fleet_analytics.yaml`](examples/fleet_analytics.yaml) | Difficult | mapdb + WebTable sync + Entity Editor import + governed join + cxb_vm |
+| [`greet.yaml`](examples.md) | Easy | Minimal sync method, library component |
+| [`csv_stats.yaml`](examples.md) | Easy | File source, pure transform, ABI params |
+| [`settings_loader.yaml`](examples.md) | Intermediate | SQLite, two SQL sources, in-memory publish |
+| [`order_report.yaml`](examples.md) | Intermediate | MySQL server + auth, multi-table join, file publish |
+| [`fleet_analytics.yaml`](examples.md) | Difficult | mapdb + WebTable sync + Entity Editor import + governed join + cxb_vm |
 
 ```bash
 # any example
