@@ -1,11 +1,5 @@
 # `gen_data_component` — GitHub Repository README
-
-Below is the complete `README.md` for the root of `https://github.com/amatarazzoconsulting/gen_data_component/tree/main`. It reflects the actual `gen_data_component.py`, `gencontainer.hpp`, `mapdb_store.hpp`, `universal_db.hpp`, `entity_editor.hpp`, and `webtable_system.hpp` as built in our sessions.
-
----
-
-```markdown
-# gen_data_component 🧬
+## By Anthony Matarazzo (c) 2026 MIT
 
 <div align="center">
 
