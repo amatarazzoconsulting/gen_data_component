@@ -1,5 +1,5 @@
 # `gen_data_component` 
-## By Anthony Matarazzo (c) 2026 MIT
+## By Anthony Matarazzo (c) 2026
 
 <div align="center">
 
