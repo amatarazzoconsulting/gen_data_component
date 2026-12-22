@@ -1,592 +1,229 @@
-# `gen_data_component` 
-## By Anthony Matarazzo (c) 2026
-
 <div align="center">
 
-![Python](https://img.shields.io/badge/Python-3.8+-green)
-![C++](https://img.shields.io/badge/C%2B%2B-17-blue)
-![cppux](https://img.shields.io/badge/cppux-ABI%201-orange)
-![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)
-![Compiler](https://img.shields.io/badge/Compiler-gcc%20%7C%20clang%20%7C%20msvc-yellow)
-![License](https://img.shields.io/badge/License-MIT-yellowgreen)
+# gen_data_component
 
-**Describe a component in YAML. Get a compiled C++ plugin.**
+**Describe a data component in YAML. Get a compiled C++ plugin.**
 
-One definition file → complete C++ component → cppux ABI bridge → ready to link.
+Read CSV · TSV · JSON · JSON Lines · XML · YAML · INI · RSS · Atom · WebTable · SQLite — query it, transform it, publish it through a stable C ABI.
 
-[Features](#features) · [Overview](#overview) · [Install](#installation) · [Quick Start](#quick-start) · [Reference](#reference) · [Examples](#examples) · [Architecture](#architecture)
+[![CI](https://github.com/amatarazzoconsulting/gen_data_component/actions/workflows/ci.yml/badge.svg)](https://github.com/amatarazzoconsulting/gen_data_component/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![C++17 | C++20](https://img.shields.io/badge/C%2B%2B-17%20%7C%2020-00599C?logo=cplusplus&logoColor=white)](docs/MANUAL.md#2-requirements-and-installation)
+[![Checks: 427 passing](https://img.shields.io/badge/checks-427%20passing-brightgreen)](#testing)
+[![Sanitizers: ASan + UBSan](https://img.shields.io/badge/sanitizers-ASan%20%2B%20UBSan-success)](#testing)
+[![Runtime: cppux](https://img.shields.io/badge/runtime-cppux-8A2BE2)](docs/MANUAL.md#11-building-and-deploying)
+[![Formats: 11](https://img.shields.io/badge/data%20formats-11-informational)](#supported-formats)
+[![Header-only parsers](https://img.shields.io/badge/parsers-header--only-lightgrey)](#project-layout)
+
+[Quick start](#quick-start) ·
+[Supported formats](#supported-formats) ·
+[Examples](#examples) ·
+[Manual](docs/MANUAL.md) ·
+[Limitations](#status-and-limitations)
 
 </div>
 
 ---
 
-## Features
+## What it is
 
-- **YAML → C++ code generation.** Describe your component once; emit the `.hpp`, `.cpp`, `_abi.cpp`, `describe.json`, `CMakeLists.txt`, and platform build script.
-- **Cross-platform build chain.** `gen_data_component.py` invokes **gcc**, **clang**, or **msvc** (vc) and targets **Linux**, **Windows**, or **macOS** — selectable per component or overridden on the command line.
-- **Multiple output artifacts.** Emit a static `.o`/`.lib`, a shared `.so`/`.dll`/`.dylib`, or a `cxb_vm` plugin — controlled from the YAML.
-- **Unified database facade.** Every emitted component embeds [`gencontainer.hpp`](gencontainer.hpp), which integrates:
-  - **MapDB** native storage (schemas and tables as *separate files*)
-  - **Universal DB** drivers (`memory`, `sqlite`, `mysql`, `postgresql`, `oracle`, `csv`, `json`, `xml`, `yaml`, `ini`)
-  - **Entity Editor** file import/export
-  - **WebTableSystem** text entities, fuzzy text→ID resolution, and two-way sync
-- **Hybrid data sources.** A single component can mix SQL queries against a server with file imports, ABI-injected values, literals, and environment variables — all declared in YAML.
-- **Memory governor.** Every component exposes a configurable memory policy (budget, cache, eviction, spill, join budget) through `gc::container`.
-- **cppux Plugin ABI 1.** Emitted components conform to the cppux contract: typed failures, honest capability probes, `describe.json` manifest, and generated marshalling.
-- **Formatting layer.** Per-field numeric/text presentation: currency, hex/bin/oct, scientific, percent, bytes (SI/IEC), measure, date, picture, text with alignment and ellipsis.
-
----
-
-## Overview
+`gen_data_component.py` is a command-line generator. You write a short YAML definition of a **data component** — where its data lives, how it is queried, how it is rendered, and which functions it exports — and the tool emits a complete C++ plugin for the [cppux](https://github.com/amatarazzoconsulting/gen_desktop) runtime: header, implementation, C-ABI bridge, `describe.json`, `CMakeLists.txt` and a build script.
 
 ```
-                 ┌─────────────────────────────────────┐
- definition.yaml │     gen_data_component.py           │   build chain
-───────────────▶ │  parse → validate → emit → compile  │ ──────────────▶  lib<name>.so / .dll / .dylib
-                 │                                     │                  (cppux plugin / static / cxb_vm)
-                 └─────────────────────────────────────┘
+                 ┌──────────────┐        ┌────────────────────────────────────────┐
+  component.yaml │              │        │ component.hpp / .cpp / _abi.cpp        │
+  ─────────────▶ │  generator   │ ─────▶ │ describe.json · CMakeLists.txt         │ ─▶ libcomponent.so
+                 │ (validates)  │        │ + the header-only engines it needs     │     (cx_* C ABI)
+                 └──────────────┘        └────────────────────────────────────────┘
+                                                      │
+        entity_editor.hpp  universal_db.hpp  web_table_system.hpp  mapdb_store.hpp
+        (CSV·TSV·JSON·JSONL·XML·YAML·INI·RSS·Atom)  (SQLite·files·memory)  (WebTable)
 ```
 
-The Python tool reads a YAML definition and writes:
+The generator does the careful work at **generation time** so the component is safe at run time: every name is checked, every template tag is resolved, SQL is parsed, and anything that could not work is rejected with a message instead of being compiled into something that fails later.
 
-| Emitted file | Purpose |
-|---|---|
-| `<name>.hpp` | Component class, fetchers, renderers, ABI bodies |
-| `<name>.cpp` | Lifecycle, memory policy, backend initialization |
-| `<name>_abi.cpp` | cppux C ABI bridge (`CPPUX_EXPORT_*`) |
-| `describe.json` | ABI contract / manifest |
-| `CMakeLists.txt` | Build configuration |
-| `build.sh` / `build.bat` | Platform build script |
+## Highlights
 
-The generated C++ links against the five subsystem headers in `include/`:
+- **One YAML file → one deployable component.** No glue code for reading files, binding SQL parameters or escaping output.
+- **Eleven data formats**, all parsed by header-only readers that **throw on malformed input** (with a line number) instead of silently returning nothing.
+- **Lossless typing.** `00123`, `0x1A`, `1.50` and `nan` stay text; only canonical numbers become numbers.
+- **SQL that cannot be injected.** SQL is tokenised when the component is generated; values are quoted at run time, one statement per call.
+- **A small, honest SQL subset for flat files**, so a CSV/JSON/YAML file can act as a writable table with the same YAML you would use for SQLite.
+- **Output-aware templates.** `{{name}}`, `{{source.column}}`, `{{source.count}}`, `{{#source}}…{{/source}}`, `{{now}}` — escaped correctly for JSON, YAML, XML, HTML, CSV or plain text.
+- **Safe file output.** Atomic writes, path-traversal protection for caller-supplied path parts.
+- **Failures are values, never crashes.** Every exported function returns `{ok:false, err:"…"}` on error; no exception crosses the ABI.
+- **Tested hard.** 427 checks, run under AddressSanitizer and UBSan, including a 12,000-case mutation fuzz of the parsers.
 
-| Header | Role |
-|---|---|
-| [`gencontainer.hpp`](gencontainer.hpp) | Unified facade: container, memory governor, formatting, publish, sync |
-| [`mapdb_store.hpp`](mapdb_store.hpp) | MapDB native storage (schemas + tables as separate files) |
-| [`universal_db.hpp`](universal_db.hpp) | Universal DB drivers (10 drivers behind one interface) |
-| [`entity_editor.hpp`](entity_editor.hpp) | CSV / JSON / XML / YAML / INI import and export |
-| [`webtable_system.hpp`](webtable_system.hpp) | WebTable text entities, visitor output, fuzzy matching, two-way sync |
-
----
-
-## Installation
+## Quick start
 
 ```bash
-# 1. Clone
-git clone https://github.com/amatarazzoconsulting/gen_data_component.git
-cd gen_data_component
+# 1. dependencies
+pip install pyyaml            # generator
+sudo apt-get install g++ cmake libsqlite3-dev   # to build components
 
-# 2. Python emitter dependency
-pip install pyyaml
+# 2. generate a component from an example definition
+cd examples
+python3 ../src/gen_data_component.py 02_sales_report.yaml -o ../gen/sales_report
 
-# 3. A C++ toolchain for your platform
-#    Linux (gcc)
-sudo apt-get install build-essential cmake
-#    Linux (clang)
-sudo apt-get install clang cmake
-#    macOS
-xcode-select --install
-brew install cmake
-#    Windows: Visual Studio 2022 "Desktop development with C++" + CMake
-
-# 4. cppux SDK (for plugin ABI bridge)
-#    Place cppux/plugin_sdk.h and cppux/abi/component.hpp on your include path.
+# 3. build it (needs the cppux library — see the manual)
+python3 ../src/gen_data_component.py 02_sales_report.yaml -o ../gen/sales_report \
+        --build --cppux-source /path/to/gen_desktop/cppux-package/cppux
 ```
 
-Verify:
-
-```bash
-python gen_data_component.py --help
-```
-
----
-
-## Quick Start
-
-### 1. Write a definition
-
-`greet.yaml`:
+The definition behind that example:
 
 ```yaml
-metadata:
-  name: greet
-  version: 1.0.0
-  kind: library_component
-  description: Returns a friendly greeting.
+metadata: { name: sales_report, version: 1.0.0, kind: library_component }
 
-publish:
-  abi:
-    methods:
-      - name: hello
-        signature: "(string) -> string"
-        async: false
-        params:
-          - { name: who, type: string }
+backends:
+  - { name: sales_db, driver: csv, uri: "data/sales.csv" }   # a CSV file used as a table
 
-build:
-  target: linux
-  compiler: gcc
-  configuration: Release
-  output_type: shared
-  dependencies: [cppux]
-```
-
-### 2. Emit
-
-```bash
-python gen_data_component.py greet.yaml --emit-only
-# writes gen/greet/{greet.hpp, greet.cpp, greet_abi.cpp, describe.json,
-#                   CMakeLists.txt, build.sh}
-```
-
-### 3. Build
-
-```bash
-python gen_data_component.py greet.yaml --build
-# emits sources, then runs cmake + gcc
-```
-
-### 4. Use
-
-```python
-# main.cx
-from "lib:greet" import greet:
-    def hello(name: str) -> str
-
-on boot:
-    print(greet.hello("world"))   # -> "Hello, world!"
-```
-
----
-
-## Command-Line Reference
-
-```text
-usage: gen_data_component.py DEFINITION.yaml [options]
-
-positional arguments:
-  DEFINITION.yaml              YAML component definition
-
-options:
-  -o, --out DIR                Output directory (default: ./gen/<name>)
-  --emit-only                  Emit sources only; do not compile
-  --build                      Emit sources, then invoke the build chain
-  --target {linux,windows,macos}
-                               Override build.target
-  --compiler {gcc,clang,msvc}  Override build.compiler
-  --configuration {Debug,Release,RelWithDebInfo,MinSizeRel}
-                               Override build.configuration
-  --output-type {static,shared,cxb_vm}
-                               Override build.output_type
-  --generator GEN              CMake generator override
-  --clean                      Remove build/ before building
-  --dry-run                    Print commands without running them
-  -v, --verbose                Show subsystem analysis and compiler commands
-  --version                    Show version
-  -h, --help                   Show help
-```
-
-**Precedence:** CLI flag > `build.*` in YAML > tool default.
-
----
-
-## Definition File
-
-The definition file has six top-level sections. Only `metadata` and `build` are always required.
-
-```yaml
-metadata:
-  name: my_component          # -> class name, file names, ABI name
-  version: 1.0.0
-  kind: plugin_component      # plugin_component | service_component |
-                              # widget_component | source_component | library_component
-  description: >
-    Free text, embedded in describe.json.
-
-memory:                       # GenContainer memory governor (optional)
-  budget_bytes: 67108864      # 64 MiB
-  cache_rows: 20000
-  eviction: lru               # none | lru | fifo
-  on_overflow: spill          # evict | spill | stream | throw_error
-  map_capacity_bytes: 16777216
-  join_budget_bytes: 1048576
-
-backends:                     # database connections (optional)
-  - name: local
-    driver: mapdb             # mapdb | memory | sqlite | mysql | postgresql |
-    uri: "./local.db"         #   oracle | csv | json | xml | yaml | ini
-  - name: server
-    driver: mysql
-    uri: "host=db.internal;db=app;user=${APP_USER}"
-    credentials_env:
-      APP_USER: app_user
-      APP_PASS: s3cret
-
-sources:                      # where data comes from
-  - name: rows_sql
+sources:
+  - name: sales
     type: sql
-    backend: server
-    sql: "SELECT a, b FROM t WHERE id = :id"
-    params:
-      - { name: id,    source: abi,     type: integer }
-      - { name: token, source: env,     var: API_TOKEN }
-      - { name: tenant, source: literal, value: "acme" }
-  - name: rows_file
-    type: file
-    format: csv               # csv | json | yaml | xml | ini | webtable
-    path_template: "/data/{id}.csv"
-    required_params: [id]
-    sync: two_way             # webtable only: off | text_to_db | db_to_text | two_way
-  - name: caller_hint
-    type: abi
-    abi_method: hint
-  - name: region
-    type: literal
-    value: "eu-west"
-  - name: token
-    type: env
-    var: API_TOKEN
+    backend: sales_db
+    sql: "SELECT region, product, units FROM sales WHERE units >= :min_units"
 
 transforms:
-  - name: bundle
-    inputs: [rows_sql, rows_file]
-    output_format: json       # json | csv | yaml | xml | html | text
-    template: |
-      { "id": {{id}}, "rows": {{rows_sql}} }
+  - name: as_json
+    output_format: json
+    template: '{"min_units": {{min_units}}, "count": {{sales.count}}, "rows": {{sales}}}'
 
 publish:
   abi:
     methods:
-      - name: get_data
-        signature: "(integer) -> object   cb(bool, object)"
-        async: true
-        sources: [rows_sql, rows_file]
-        transform: bundle
-        params:
-          - { name: id, type: integer }
-      - name: put_data
-        signature: "(integer, string) -> bool"
-        async: false
-        update:
-          backend: server
-          sql: "UPDATE t SET v=:v WHERE id=:id"
-          params:
-            - { name: id, source: abi }
-            - { name: v,  source: abi }
-  file_output:
-    path_template: "{out_dir}/{id}.json"
-    format: json
-    transform: bundle
-    required_params: [id, out_dir]
-
-build:
-  target: linux               # linux | windows | macos
-  compiler: gcc               # gcc | clang | msvc
-  configuration: Release
-  output_type: shared         # static | shared | cxb_vm
-  cppux_version: 1
-  generator: Ninja
-  extra_flags: ["-DGC_HAS_MAPDB=1", "-O2"]
-  cmake_args:  ["-DUSE_SYSTEM_LIBS=OFF"]
-  include_paths: ["../include"]
-  dependencies: [gencontainer, universal_db, cppux]
+      - name: report
+        signature: "(integer) -> string"
+        params: [ { name: min_units, type: integer } ]
+        sources: [ sales ]
+        transform: as_json
 ```
 
-### Which subsystem headers get included
+Calling the exported function `report(10)` returns:
 
-`gen_data_component.py` analyzes the definition and emits `#include` lines for only the subsystems actually used:
+```json
+{"min_units": 10, "count": 2, "rows": [{"product":"Widget","region":"East","units":12},{"product":"Widget","region":"West","units":40}]}
+```
 
-| Used when | Emitted include |
-|---|---|
-| always (facade) | `"gencontainer.hpp"` |
-| `driver: mapdb` | `"mapdb_store.hpp"` |
-| any Universal DB driver (`sqlite`, `mysql`, `postgresql`, `oracle`, `memory`, `csv`, `json`, `xml`, `yaml`, `ini`) | `"universal_db.hpp"` |
-| `type: file` with format `csv`/`json`/`xml`/`yaml`/`ini` | `"entity_editor.hpp"` |
-| `type: file` with `format: webtable` | `"webtable_system.hpp"` |
+No C++ was written. Calling it with a bad argument, a missing file or a malformed document returns a typed failure instead — see [error handling](docs/MANUAL.md#13-errors-and-troubleshooting).
 
-A pure-transform component like `greet` emits only the cppux ABI include.
+## Supported formats
 
----
+| Format | `format:` / `driver:` | Read | Write¹ | Notes |
+|---|---|:-:|:-:|---|
+| CSV | `csv` | ✅ | ✅ | RFC 4180: quotes, embedded newlines, BOM, duplicate headers |
+| TSV | `tsv` | ✅ | ✅ | tab-delimited; empty leading columns preserved |
+| JSON | `json` | ✅ | ✅ | full RFC 8259; `record:` selects the array (`data.items`) |
+| JSON Lines | `jsonl` (`ndjson`) | ✅ | ✅ | one object per line; errors name the line |
+| XML | `xml` | ✅ | ✅ | entities, CDATA, attributes; `record:` selects the element |
+| YAML | `yaml` (`yml`) | ✅ | ✅ | block + flow collections, `\|` `>` scalars, multi-document |
+| INI | `ini` | ✅ | ✅ | sections as rows, quoted values, inline comments |
+| RSS | `rss` (`rdf`) | ✅ | ✅ | RSS 2.0 and RSS 1.0; adds ISO-8601 `published` |
+| Atom | `atom` | ✅ | ✅ | Atom 1.0 entries |
+| Feed | `feed` | ✅ | — | auto-detects RSS or Atom |
+| WebTable | `webtable` | ✅ | ✅² | typed columns, custom separators, relationships |
+| SQLite | `sqlite` | ✅ | ✅ | full SQL, one statement per call |
+| memory | `memory` | ✅ | ✅ | in-process scratch tables |
+
+¹ "Write" means a `update:` method can modify the file through a file backend (`SELECT/INSERT/UPDATE/DELETE`).
+² WebTable files are read by generated components; the library can also save them losslessly.
+
+Planned but **not** included: MySQL, PostgreSQL and Oracle drivers exist only as placeholders that report `driver not available`.
 
 ## Examples
 
-See `examples/` for complete definitions.
+Every file in [`examples/`](examples) is generated, compiled and **executed** by the test suite; the outputs quoted in the manual are the real ones.
 
-| Example | Difficulty | What it teaches |
-|---|---|---|
-| [`greet.yaml`](examples.md) | Easy | Minimal sync method, library component |
-| [`csv_stats.yaml`](examples.md) | Easy | File source, pure transform, ABI params |
-| [`settings_loader.yaml`](examples.md) | Intermediate | SQLite, two SQL sources, in-memory publish |
-| [`order_report.yaml`](examples.md) | Intermediate | MySQL server + auth, multi-table join, file publish |
-| [`fleet_analytics.yaml`](examples.md) | Difficult | mapdb + WebTable sync + Entity Editor import + governed join + cxb_vm |
+| Example | Shows |
+|---|---|
+| [`01_hello.yaml`](examples/01_hello.yaml) | the smallest component: literal source + template |
+| [`02_sales_report.yaml`](examples/02_sales_report.yaml) | CSV as a table, bound `WHERE`, JSON output |
+| [`03_config_loader.yaml`](examples/03_config_loader.yaml) | caller-chosen YAML file, nested keys flattened |
+| [`04_feed_headlines.yaml`](examples/04_feed_headlines.yaml) | RSS/Atom headlines with loops |
+| [`05_orders_sqlite.yaml`](examples/05_orders_sqlite.yaml) | SQLite service: schema, inserts, aggregates, injection-safe |
+| [`06_users_crud.yaml`](examples/06_users_crud.yaml) | a CSV file as a writable table (CRUD) |
+| [`07_html_report_file.yaml`](examples/07_html_report_file.yaml) | HTML report written atomically with `file_output` |
+| [`08_async_lookup.yaml`](examples/08_async_lookup.yaml) | an async method |
+| [`09_webtable_catalog.yaml`](examples/09_webtable_catalog.yaml) | WebTable text file |
+| [`10_api_json_records.yaml`](examples/10_api_json_records.yaml) | `record: data.items`, JSON Lines |
+| [`11_xml_inventory.yaml`](examples/11_xml_inventory.yaml) | XML records and attributes |
+| [`12_mapdb_backend.yaml`](examples/12_mapdb_backend.yaml) | opening a mapdb store |
+| [`13_xml_to_csv.yaml`](examples/13_xml_to_csv.yaml) | format conversion with `output_format: csv` |
+| [`14_status_endpoint.yaml`](examples/14_status_endpoint.yaml) | literal + environment + file sources in one JSON template |
+
+## Command line
+
+```text
+gen_data_component.py [-h] [-o OUT] [--emit-only | --build]
+                      [--target {linux,macos,windows}] [--compiler {clang,gcc,msvc}]
+                      [--configuration {Debug,MinSizeRel,RelWithDebInfo,Release}]
+                      [--output-type {cxb_vm,shared,static}]
+                      [--cppux-source CPPUX_SOURCE] [--clean] [--dry-run] [-v]
+                      spec
+```
+
+`--dry-run` validates the definition and lists what would be written; nothing touches the disk. Exit status is `1` with an `Error: …` line for any invalid definition. Full reference: [manual §4](docs/MANUAL.md#4-command-line-reference).
+
+## Project layout
+
+```
+src/
+  gen_data_component.py   the generator (Python 3.9+, PyYAML)
+  entity.editor.hpp       CSV/TSV/JSON/JSONL/XML/YAML/INI/RSS/Atom readers + writers
+  universal_db.hpp        SQLite, memory and file drivers, minimal SQL for non-SQL drivers
+  web_table_system.hpp    WebTable text-table format
+  mapdb_store.hpp         embedded key/record store
+  gencontainer.hpp        value types shared by generated code
+examples/                 14 runnable definitions + sample data
+tests/                    parser, driver, WebTable, generator and example suites
+patches/                  one required fix for the gen_desktop SDK header (see below)
+docs/MANUAL.md            the production manual
+```
+
+## Requirements
+
+| For | You need |
+|---|---|
+| Running the generator | Python 3.9+, `pip install pyyaml` |
+| Building a component | CMake 3.18+, a C++20 compiler (GCC 11+/Clang 14+/MSVC 2022), the **cppux** library, SQLite3 development files if you use the `sqlite` driver |
+| Running the test suites | g++ with C++17, `libsqlite3-dev`, PyYAML |
+
+## Status and limitations
+
+This is a working generator with a verified test suite; read these before relying on it in production:
+
+- **The cppux SDK is not in this repository.** `gen_desktop` documents the ABI but does not yet ship `cppux/value.hpp` or `cppux/plugin_sdk.h`. The tests use a small stand-in (`tests/sdk_standin/`) written from the design document; the value accessor names (`cppux::as_string`, …) are an assumption to be confirmed against the real SDK.
+- **`gen_desktop`'s `component.hpp` needs a small fix** before any component can compile against it: [`patches/gen_desktop_component_hpp.patch`](patches/gen_desktop_component_hpp.patch).
+- `gc::container` in `gencontainer.hpp` is declarations only; generated code uses just its value helpers, so the `memory:` section of a definition currently has no effect (a warning says so).
+- WebTable `sync:` modes other than `off` are accepted but **not implemented**; the file is simply read fresh on every call.
+- MySQL / PostgreSQL / Oracle drivers are placeholders.
+- No HTTP fetching: feed and JSON sources read local files.
+- Components are not thread-safe; the host must serialise calls into one instance.
+
+The complete list, with workarounds, is in [manual §14](docs/MANUAL.md#14-limitations-and-roadmap).
+
+## Testing
 
 ```bash
-# any example
-python gen_data_component.py examples/settings_loader.yaml --build
+bash tests/run_all.sh
 ```
 
----
+| Suite | Checks | Covers |
+|---|---:|---|
+| `test_ee.cpp` | 164 | every parser and writer, error cases, 12,000-case mutation fuzz |
+| `test_udb.cpp` | 92 | all file drivers, SQL subset, SQLite errors, data-loss regressions |
+| `test_wt.cpp` | 28 | WebTable parse, save, round-trip, fuzzy matching, errors |
+| `test_gen.py` | 86 | generator end to end: compile, call the exported ABI, 19 rejection cases |
+| `test_examples.py` | 57 | every example generated, compiled and run |
 
-## Architecture
+C++ suites build with `-fsanitize=address,undefined -Wall -Wextra` and must be warning-free. The generator suite compiles many components; on a small machine run it in parts with `python3 tests/test_gen.py --shard 0/3` (then `1/3`, `2/3`).
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│                     gen_data_component.py                      │
-│  1. Load YAML     2. Validate     3. Analyze subsystems        │
-│  4. Emit .hpp/.cpp/_abi.cpp/describe.json/CMakeLists/build.sh  │
-│  5. Optionally run cmake + compiler                             │
-└────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌────────────────────────────────────────────────────────────────┐
-│                    gencontainer.hpp (facade)                   │
-│   gc::container  ·  gc::memory_policy  ·  gc::field_format     │
-└───────┬─────────────┬──────────────┬──────────────┬────────────┘
-        │             │              │              │
-        ▼             ▼              ▼              ▼
-┌──────────────┐ ┌──────────────┐ ┌─────────────┐ ┌──────────────────┐
-│ mapdb_store  │ │ universal_db │ │ entity_     │ │ webtable_system  │
-│ .hpp         │ │ .hpp         │ │ editor.hpp  │ │ .hpp             │
-│              │ │              │ │             │ │                  │
-│ native mmap  │ │ 10 drivers   │ │ CSV/JSON/   │ │ text entities    │
-│ .schema +    │ │ sqlite,mysql,│ │ XML/YAML/   │ │ fuzzy match      │
-│ .table files │ │ pg,oracle,...│ │ INI I/O     │ │ two-way sync     │
-└──────────────┘ └──────────────┘ └─────────────┘ └──────────────────┘
-```
+## Documentation
 
-### Emitted component class
-
-```cpp
-struct MyComponent : cppux::abi::plugin_component<MyComponent> {
-  static constexpr std::string_view name    = "my_component";
-  static constexpr std::string_view version = "1.0.0";
-
-  static constexpr std::array<cppux::abi::method_sig, N> methods = {{ ... }};
-
-  int  on_load();
-  int  on_init();
-  void on_unload();
-  bool probe();
-
-  cppux::value invoke(std::string_view m, const cppux::value* a, size_t n);
-  void invoke_async(std::string_view m, const cppux::value* a, size_t n,
-                    cppux::resume_fn resume);
-
-private:
-  // one member per backend, typed by driver
-  std::unique_ptr<mapdb::store>           be_local;
-  std::unique_ptr<udb::UniversalDatabase> be_server;
-
-  // one fetcher per source
-  std::vector<gc::row> fetch_rows_sql(const param_map_t&);
-  std::vector<gc::row> fetch_rows_file(const param_map_t&);
-
-  // one renderer per transform
-  std::string render_bundle(...);
-
-  // one body per ABI method
-  void get_data_async(const cppux::value* a, size_t n, cppux::resume_fn r);
-  cppux::value put_data(const cppux::value* a, size_t n);
-};
-```
-
-### ABI bridge (`*_abi.cpp`)
-
-```cpp
-#include <cppux/plugin_sdk.h>
-#include "my_component.hpp"
-
-CX_PLUGIN(MyComponent, "1.0.0", "...")
-CPPUX_EXPORT_COMPONENT(MyComponent)
-CPPUX_EXPORT_ASYNC(get_data)
-CPPUX_EXPORT_SYNC(put_data)
-```
-
-### `describe.json`
-
-```json
-{
-  "abi": 1,
-  "name": "my_component",
-  "version": "1.0.0",
-  "kind": "plugin_component",
-  "subsystems": ["gencontainer", "mapdb", "universal_db", "entity_editor"],
-  "methods": {
-    "get_data": {
-      "signature": "(integer) -> object   cb(bool, object)",
-      "async": true,
-      "sources": ["rows_sql", "rows_file"],
-      "transform": "bundle",
-      "params": [{ "name": "id", "type": "integer" }]
-    },
-    "put_data": {
-      "signature": "(integer, string) -> bool",
-      "async": false,
-      "params": [
-        { "name": "id", "type": "integer" },
-        { "name": "v",  "type": "string"  }
-      ]
-    }
-  }
-}
-```
-
----
-
-## Subsystem Headers
-
-### `gencontainer.hpp` — the facade
-
-```cpp
-#include <gencontainer.hpp>
-
-gc::memory_policy pol;
-pol.budget_bytes      = 64ull << 20;
-pol.cache_rows        = 20000;
-pol.eviction          = gc::eviction::lru;
-pol.on_overflow       = gc::overflow::spill;
-
-gc::container db("shop");
-db.memory(pol).backend("mapdb", "shop.db");
-
-db.table("products").create({
-    gc::column("sku",  gc::col_type::text).as_key(),
-    gc::column("price",gc::col_type::decimal).set_precision(2).fmt("cur:USD:2:group"),
-});
-
-db.table("products").insert({
-    {"sku","P001"},{"price",12.34}
-});
-
-db.publish("products", "html", "catalog.html");
-auto st = db.mem_stats();
-```
-
-### `mapdb_store.hpp` — native storage
-
-```cpp
-mapdb::store db("shop.db");           // directory of .schema + .table files
-auto& t = db.create_table(schema);    // writes shop.db/products.schema
-t.insert(row);                        // appends to shop.db/products.table
-db.flush();                           // compacts the log
-```
-
-### `universal_db.hpp` — 10 drivers, one interface
-
-```cpp
-udb::UniversalDatabase db("sqlite", "app.db");
-db.attach_database("pg", "postgresql", "host=localhost user=postgres db=t");
-db.driver().insert("users", {{"name","Alice"}});
-db.transfer_between_drivers("", "users", "pg", "users");
-```
-
-### `entity_editor.hpp` — file I/O
-
-```cpp
-auto rows = entityeditor::load_file("data.csv");
-entityeditor::save_file("out.json", rows);
-```
-
-### `webtable_system.hpp` — text entities with sync
-
-```cpp
-webtable::TableManager mgr;
-webtable::Table artists(&mgr), tracks(&mgr);
-artists.load_file("music_label.txt");
-tracks.load_file("music_label.txt");
-mgr.add(&artists); mgr.add(&tracks);
-tracks.add_relationship({"AlbumTitle", "albums", "Title", /*fuzzy=*/true});
-tracks.process_relationships(mgr);
-
-webtable::HtmlFormatter html;
-tracks.iterate([&](webtable::Record& r) {
-    for (auto* f : r.fields) f->accept(html);
-});
-```
-
----
-
-## Project Layout
-
-```
-gen_data_component/
-├── gen_data_component.py          # Python code generator + build orchestrator
-├── include/
-│   ├── gencontainer.hpp           # unified facade
-│   ├── mapdb_store.hpp            # MapDB native storage
-│   ├── universal_db.hpp           # Universal DB drivers
-│   ├── entity_editor.hpp          # file import/export
-│   └── webtable_system.hpp        # WebTable text entities
-├── examples/
-│   ├── greet.yaml
-│   ├── csv_stats.yaml
-│   ├── settings_loader.yaml
-│   ├── order_report.yaml
-│   └── fleet_analytics.yaml
-├── docs/
-│   └── MANUAL.md                  # full production manual
-├── tests/
-│   ├── test_emitter.py
-│   └── test_subsystems.cpp
-├── README.md
-└── LICENSE
-```
-
----
-
-## Troubleshooting
-
-| Symptom | Cause | Remedy |
-|---|---|---|
-| `Error: metadata.name is required` | Missing `name` in YAML | Add `metadata.name` |
-| `Error: unknown driver` | Typo in `backends[].driver` | Use a driver from the supported list |
-| `E401` at load | Artifact not on plugin path | Place `.so`/`.dll`/`.dylib` in `paths.plugins` |
-| `E404` at load | Signature drift | Re-run the emitter to regenerate `describe.json` |
-| `memory_error` thrown | `on_overflow: throw_error` and budget exceeded | Raise `join_budget_bytes` or set `on_overflow: spill` |
-| Windows build fails | Wrong generator | Pass `--generator "Visual Studio 17 2022"` |
-
----
-
-## Contributing
-
-Pull requests welcome. Run the test suite before submitting:
-
-```bash
-python -m pytest tests/test_emitter.py
-g++ -std=c++17 -Iinclude tests/test_subsystems.cpp -o tests/test_subsystems && ./tests/test_subsystems
-```
-
----
+- **[Production manual](docs/MANUAL.md)** — architecture, the complete YAML reference, every format and option, the template language, SQL, security, deployment, error catalogue and use-case cookbook.
+- [Changelog](CHANGELOG.md)
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
----
-
-<div align="center">
-
-Part of the [GenContainer](https://github.com/amatarazzoconsulting/gencontainer) family ·
-(c) 2026 Anthony Matarazzo
-
-</div>
-```
-
----
-
-## What this README matches
-
-| README reference | Actual file in repo |
-|---|---|
-| `gen_data_component.py` (CLI, `--emit-only`, `--build`, `--target`, `--compiler`, `--output-type`) | the Python script from our last session |
-| `include/gencontainer.hpp` | the unified facade header |
-| `include/mapdb_store.hpp` | `mapdb::store` with `.schema` + `.table` separate files |
-| `include/universal_db.hpp` | 10 drivers (`memory`, `sqlite`, `mysql`, `postgresql`, `oracle`, `csv`, `json`, `xml`, `yaml`, `ini`) behind `udb::UniversalDatabase` |
-| `include/entity_editor.hpp` | `entityeditor::load_file` / `save_file` |
-| `include/webtable_system.hpp` | `webtable::Table`, `TableManager`, `HtmlFormatter`, fuzzy matching, `TextSync` |
-| Five example YAML files (greet → fleet_analytics) | the examples built in the book session |
-| `describe.json` format with `subsystems` array | emitted by `emit_describe_json(spec, uses)` |
-| Subsystem-inclusion table | produced by `analyze_subsystems()` + `build_include_lines()` |
-
-Drop this file at the repository root as `README.md` and it will render correctly on the GitHub front page, with the badges, code blocks, tables, and architecture diagram all live.
