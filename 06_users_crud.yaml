@@ -1,0 +1,41 @@
+# A CSV file as a small writable table (the memory/file SQL subset).
+metadata: { name: users, version: 1.0.0, kind: service_component }
+
+backends:
+  - { name: store, driver: csv, uri: "data/users.csv" }
+
+sources:
+  - name: found
+    type: sql
+    backend: store
+    sql: "SELECT id, name, age FROM users WHERE age >= :min_age"
+
+transforms:
+  - { name: names, template: "{{#found}}{{id}}:{{name}}({{age}}) {{/found}}" }
+
+publish:
+  abi:
+    methods:
+      - name: adults
+        signature: "(integer) -> string"
+        params: [ { name: min_age, type: integer } ]
+        sources: [ found ]
+        transform: names
+      - name: add_user
+        signature: "(integer, string, integer) -> bool"
+        params: [ { name: id, type: integer }, { name: name, type: string }, { name: age, type: integer } ]
+        update:
+          backend: store
+          sql: "INSERT INTO users (id, name, age) VALUES (:id, :name, :age)"
+      - name: rename_user
+        signature: "(integer, string) -> bool"
+        params: [ { name: id, type: integer }, { name: name, type: string } ]
+        update:
+          backend: store
+          sql: "UPDATE users SET name = :name WHERE id = :id"
+      - name: remove_user
+        signature: "(integer) -> bool"
+        params: [ { name: id, type: integer } ]
+        update:
+          backend: store
+          sql: "DELETE FROM users WHERE id = :id"

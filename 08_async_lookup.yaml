@@ -1,0 +1,18 @@
+# Marking a method async exports it through the callback entry point.
+metadata: { name: async_lookup, version: 1.0.0, kind: service_component }
+
+sources:
+  - { name: region, type: literal, value: "EU" }
+
+transforms:
+  - { name: answer, template: "{{code}} is served from {{region}}" }
+
+publish:
+  abi:
+    methods:
+      - name: lookup
+        async: true
+        signature: "(string) -> string   cb(bool, string)"
+        params: [ { name: code, type: string } ]
+        sources: [ region ]
+        transform: answer

@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<inventory>
+  <warehouse code="W1">
+    <item sku="A-1"><name>Bolt</name><qty>120</qty></item>
+    <item sku="A-2"><name>Nut</name><qty>0075</qty></item>
+  </warehouse>
+</inventory>

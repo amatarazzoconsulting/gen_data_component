@@ -1,0 +1,16 @@
+# Select the records inside a JSON document with `record`; nested keys are flattened.
+metadata: { name: api_records, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: items,  type: file, format: json,  path_template: "data/api.json", record: "data.items" }
+  - { name: events, type: file, format: jsonl, path_template: "data/events.jsonl" }
+
+transforms:
+  - { name: item_list,  output_format: json, template: '{"items": {{items}}}' }
+  - { name: event_list, output_format: json, template: '{{#events}}{"level":"{{level}}","msg":"{{msg}}"}{{/events}}' }
+
+publish:
+  abi:
+    methods:
+      - { name: items,  signature: "() -> string", sources: [ items ],  transform: item_list }
+      - { name: errors, signature: "() -> string", sources: [ events ], transform: event_list }

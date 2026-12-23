@@ -1,0 +1,22 @@
+# The smallest useful component: one literal source, one transform, one method.
+metadata:
+  name: hello
+  version: 1.0.0
+  kind: library_component
+  description: Greets a caller using a literal from the definition.
+
+sources:
+  - { name: site, type: literal, value: "Acme" }
+
+transforms:
+  - name: greeting
+    template: "Hello, {{who}}, from {{site}}!"
+
+publish:
+  abi:
+    methods:
+      - name: greet
+        signature: "(string) -> string"
+        params: [ { name: who, type: string } ]
+        sources: [ site ]
+        transform: greeting

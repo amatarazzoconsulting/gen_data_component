@@ -1,0 +1,13 @@
+# WebTable text file: quoted fields, custom separator, typed columns.
+metadata: { name: catalog, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: items, type: file, format: webtable, path_template: "data/catalog.txt" }
+
+transforms:
+  - { name: listing, template: "{{#items}}{{sku}}={{name}} @ {{price}}\n{{/items}}" }
+
+publish:
+  abi:
+    methods:
+      - { name: listing, signature: "() -> string", sources: [ items ], transform: listing }

@@ -1,0 +1,4 @@
+{"status": "ok", "page": 1,
+ "data": {"items": [
+   {"id": 101, "name": "Alpha", "owner": {"name": "Ann"}, "tags": ["a", "b"]},
+   {"id": 102, "name": "Beta",  "owner": {"name": "Bob"}, "tags": []}]}}

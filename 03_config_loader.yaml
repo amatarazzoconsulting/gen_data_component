@@ -1,0 +1,21 @@
+# Read a YAML settings file chosen by the caller; nested keys become host, features_beta ...
+metadata: { name: config_loader, version: 1.0.0, kind: service_component }
+
+sources:
+  - name: cfg
+    type: file
+    format: yaml
+    path_template: "{path}"
+
+transforms:
+  - name: summary
+    template: "{{cfg.host}}:{{cfg.port}} tls={{cfg.tls}} beta={{cfg.features_beta}} limits={{cfg.features_limits}}"
+
+publish:
+  abi:
+    methods:
+      - name: describe
+        signature: "(string) -> string"
+        params: [ { name: path, type: string } ]
+        sources: [ cfg ]
+        transform: summary

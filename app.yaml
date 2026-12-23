@@ -1,0 +1,7 @@
+# application settings
+host: db1.internal
+port: 5432
+tls: true
+features:
+  beta: false
+  limits: [10, 20]

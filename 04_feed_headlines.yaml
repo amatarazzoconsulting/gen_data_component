@@ -1,0 +1,22 @@
+# RSS or Atom (format: feed detects which) rendered as plain text lines.
+metadata: { name: feed_headlines, version: 1.0.0, kind: source_component }
+
+sources:
+  - { name: news, type: file, format: feed, path_template: "{path}" }
+
+transforms:
+  - name: lines
+    template: |
+      {{news.count}} headlines
+      {{#news}}
+      {{published}}  {{title}}  <{{link}}>  [{{category}}]
+      {{/news}}
+
+publish:
+  abi:
+    methods:
+      - name: headlines
+        signature: "(string) -> string"
+        params: [ { name: path, type: string } ]
+        sources: [ news ]
+        transform: lines

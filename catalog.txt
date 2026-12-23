@@ -1,0 +1,10 @@
+# WebTable catalog
+Table Catalog
+Separator |
+Columns
+sku Text Key
+name Text
+price Decimal Precision=2
+***
+P-100|Desk lamp|24.90
+P-200|"Standing desk | 140cm"|399

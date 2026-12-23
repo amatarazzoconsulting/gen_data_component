@@ -1,0 +1,2 @@
+{"ts": "2025-01-01T00:00:00Z", "level": "info",  "msg": "started"}
+{"ts": "2025-01-01T00:00:05Z", "level": "error", "msg": "disk \"sda\" full"}

@@ -1,0 +1,35 @@
+# SQLite: schema, inserts and a query. The database path comes from the environment.
+metadata: { name: orders, version: 1.0.0, kind: service_component }
+
+backends:
+  - { name: db, driver: sqlite, uri: "${ORDERS_DB}" }
+
+sources:
+  - name: totals
+    type: sql
+    backend: db
+    sql: "SELECT COUNT(*) AS orders, COALESCE(SUM(total), 0) AS revenue FROM orders WHERE customer = :customer"
+
+transforms:
+  - name: summary
+    template: "{{customer}}: {{totals.orders}} orders, {{totals.revenue}} total"
+
+publish:
+  abi:
+    methods:
+      - name: init_schema
+        signature: "() -> bool"
+        update:
+          backend: db
+          sql: "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, customer TEXT NOT NULL, total REAL NOT NULL)"
+      - name: add_order
+        signature: "(string, number) -> bool"
+        params: [ { name: customer, type: string }, { name: total, type: number } ]
+        update:
+          backend: db
+          sql: "INSERT INTO orders (customer, total) VALUES (:customer, :total)"
+      - name: customer_summary
+        signature: "(string) -> string"
+        params: [ { name: customer, type: string } ]
+        sources: [ totals ]
+        transform: summary

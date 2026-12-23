@@ -1,0 +1,29 @@
+# Render an HTML report and write it to a caller-chosen folder (file_output).
+metadata: { name: html_report, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: sales, type: file, format: csv, path_template: "data/sales.csv" }
+
+transforms:
+  - name: page
+    output_format: html
+    template: |
+      <h1>{{title}}</h1>
+      <p>{{sales.count}} rows, generated {{now}}</p>
+      <table>
+      {{#sales}}
+      <tr><td>{{region}}</td><td>{{product}}</td><td>{{units}}</td></tr>
+      {{/sales}}
+      </table>
+
+publish:
+  abi:
+    methods:
+      - name: publish_report
+        signature: "(string, string) -> bool"
+        params: [ { name: out_dir, type: string }, { name: title, type: string } ]
+        sources: [ sales ]
+        transform: page
+  file_output:
+    path_template: "{out_dir}/report.html"
+    transform: page

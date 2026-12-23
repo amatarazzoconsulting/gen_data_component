@@ -1,0 +1,13 @@
+# XML: pick the repeating element with `record`; attributes become columns.
+metadata: { name: inventory, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: stock, type: file, format: xml, path_template: "data/inventory.xml", record: item }
+
+transforms:
+  - { name: rows, template: "{{#stock}}{{sku}}/{{name}}/{{qty}};{{/stock}}" }
+
+publish:
+  abi:
+    methods:
+      - { name: stock, signature: "() -> string", sources: [ stock ], transform: rows }

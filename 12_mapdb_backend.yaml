@@ -1,0 +1,5 @@
+# A mapdb store opened for the component's own use. The generator creates and
+# opens it; reading and writing it needs hand-written methods (see the manual).
+metadata: { name: kv_holder, version: 1.0.0, kind: library_component }
+backends:
+  - { name: kv, driver: mapdb, uri: "${KV_DIR}" }

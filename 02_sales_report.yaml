@@ -1,0 +1,25 @@
+# CSV file used as a table: filter with SQL, render JSON.
+metadata: { name: sales_report, version: 1.0.0, kind: library_component }
+
+backends:
+  - { name: sales_db, driver: csv, uri: "data/sales.csv" }
+
+sources:
+  - name: sales
+    type: sql
+    backend: sales_db
+    sql: "SELECT region, product, units FROM sales WHERE units >= :min_units"
+
+transforms:
+  - name: as_json
+    output_format: json
+    template: '{"min_units": {{min_units}}, "count": {{sales.count}}, "rows": {{sales}}}'
+
+publish:
+  abi:
+    methods:
+      - name: report
+        signature: "(integer) -> string"
+        params: [ { name: min_units, type: integer } ]
+        sources: [ sales ]
+        transform: as_json

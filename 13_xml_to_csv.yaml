@@ -1,0 +1,18 @@
+# Format conversion: read XML, emit CSV. `{{stock}}` serialises every row using the
+# transform's output_format (csv here: header line, then one quoted-as-needed line per row).
+metadata: { name: xml_to_csv, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: stock, type: file, format: xml, path_template: "{path}", record: item }
+
+transforms:
+  - { name: as_csv, output_format: csv, template: "{{stock}}" }
+
+publish:
+  abi:
+    methods:
+      - name: convert
+        signature: "(string) -> string"
+        params: [ { name: path, type: string } ]
+        sources: [ stock ]
+        transform: as_csv

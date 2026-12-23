@@ -1,0 +1,17 @@
+# Several sources in one template: a literal, an environment variable and a file.
+metadata: { name: status_endpoint, version: 1.0.0, kind: service_component }
+
+sources:
+  - { name: site,     type: literal, value: "Acme" }
+  - { name: stage,    type: env,     var: DEPLOY_ENV }
+  - { name: sales,    type: file,    format: csv, path_template: "data/sales.csv" }
+
+transforms:
+  - name: status
+    output_format: json
+    template: '{"site": "{{site}}", "stage": "{{stage}}", "sales_rows": {{sales.count}}, "first_region": "{{sales.region}}"}'
+
+publish:
+  abi:
+    methods:
+      - { name: status, signature: "() -> string", sources: [ site, stage, sales ], transform: status }
