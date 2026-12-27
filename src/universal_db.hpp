@@ -4,6 +4,10 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstring>
+#include <map>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -27,10 +31,42 @@
 #  include "entity_editor.hpp"
 #endif
 
+// Optional client libraries are detected by header. Define UDB_NO_SQLITE, UDB_NO_POSTGRES,
+// UDB_NO_MYSQL or UDB_NO_ODBC to compile a driver out (generated CMake does this for drivers a
+// component does not use, so a component links only the libraries it needs).
 #if defined(__has_include)
-#  if __has_include(<sqlite3.h>)
+#  if !defined(UDB_NO_SQLITE) && __has_include(<sqlite3.h>)
 #    include <sqlite3.h>
 #    define UDB_HAS_SQLITE 1
+#  endif
+#  if !defined(UDB_NO_POSTGRES)
+#    if __has_include(<libpq-fe.h>)
+#      include <libpq-fe.h>
+#      define UDB_HAS_POSTGRES 1
+#    elif __has_include(<postgresql/libpq-fe.h>)
+#      include <postgresql/libpq-fe.h>
+#      define UDB_HAS_POSTGRES 1
+#    endif
+#  endif
+#  if !defined(UDB_NO_MYSQL)
+#    if __has_include(<mysql/mysql.h>)
+#      include <mysql/mysql.h>
+#      define UDB_HAS_MYSQL 1
+#    elif __has_include(<mariadb/mysql.h>)
+#      include <mariadb/mysql.h>
+#      define UDB_HAS_MYSQL 1
+#    elif __has_include(<mysql.h>)
+#      include <mysql.h>
+#      define UDB_HAS_MYSQL 1
+#    endif
+#  endif
+#  if !defined(UDB_NO_ODBC) && __has_include(<sql.h>) && __has_include(<sqlext.h>)
+#    if defined(_WIN32)
+#      include <windows.h>
+#    endif
+#    include <sql.h>
+#    include <sqlext.h>
+#    define UDB_HAS_ODBC 1
 #  endif
 #endif
 
@@ -104,9 +140,50 @@ public:
 };
 
 // ---- driver interface -------------------------------------------------------
+// ---- stored procedures and bound parameters -----------------------------------------
+struct ProcArg {
+    enum Dir { In, Out, InOut };
+    std::string name;                 // the database parameter name; OUT values are returned under it
+    Value value;                      // IN / INOUT input
+    Dir dir = In;
+    std::string type = "string";      // string | integer | number | boolean: how OUT/INOUT values are returned
+    int size = 4096;                  // buffer size for string OUT/INOUT (ODBC)
+};
+struct ProcOptions {
+    std::string kind;                 // "function" | "procedure" | "" (the driver's default)
+    bool want_return = false;         // capture the procedure's return value as outputs["return_value"] (ODBC)
+};
+struct ProcResult {
+    std::vector<std::vector<Row>> sets;   // every result set, in order
+    Row outputs;                          // OUT / INOUT values (and "return_value")
+};
+// SQL literal text for a value (used by drivers without server-side binding)
+inline std::string sql_quote(const Value& v, bool backslash) {
+    if (std::holds_alternative<std::monostate>(v)) return "NULL";
+    if (std::holds_alternative<bool>(v)) return std::get<bool>(v) ? "1" : "0";
+    if (std::holds_alternative<int>(v) || std::holds_alternative<long long>(v)) return std::to_string(value_to_int(v));
+    if (std::holds_alternative<double>(v)) { double d = std::get<double>(v); if (!std::isfinite(d)) throw database_exception("non-finite SQL number"); return entityeditor::fmt_double(d); }
+    if (std::holds_alternative<std::vector<std::uint8_t>>(v)) throw database_exception("binary values cannot be written as SQL text");
+    const std::string& s = std::get<std::string>(v);
+    if (s.find('\0') != std::string::npos) throw database_exception("NUL byte in SQL value");
+    std::string out = "'"; for (char c : s) { if (c == '\'' || (backslash && c == '\\')) out += c; out += c; } return out + "'";
+}
+
 class IDatabaseDriver {
 public:
     virtual ~IDatabaseDriver() = default;
+    // Run SQL given as text parts with a value between each pair: parts[0] v[0] parts[1] v[1] ... parts[n].
+    // Server drivers bind the values with the server API; the default quotes them as literals.
+    virtual std::unique_ptr<RecordStream> query_bound(const std::vector<std::string>& parts, const std::vector<Value>& values) {
+        if (parts.size() != values.size() + 1) throw database_exception("query_bound: parts/values mismatch");
+        std::string sql = parts[0]; for (size_t i = 0; i < values.size(); ++i) sql += sql_quote(values[i], backslash_escapes()) + parts[i + 1];
+        return query(sql);
+    }
+    virtual bool backslash_escapes() const { return false; }
+    // Call a stored procedure or function. Only enterprise drivers implement this.
+    virtual ProcResult call_procedure(const std::string&, std::vector<ProcArg>&, const ProcOptions&) {
+        throw database_exception(kind() + ": stored procedures are not supported by this driver");
+    }
     virtual void connect(const std::string& conn) = 0;
     virtual void disconnect() = 0;
     virtual bool is_connected() const = 0;
@@ -483,76 +560,7 @@ private:
 };
 #endif // UDB_HAS_SQLITE
 
-// ---- server drivers (mysql / postgresql / oracle) ---------------------------
-// These expose the full IDatabaseDriver interface. They activate when the
-// corresponding client library is present; otherwise connect() reports a typed
-// driver_not_available error (R4: never a silent no-op).
-class MySqlDriver : public IDatabaseDriver {
-    bool connected_ = false;
-public:
-    void connect(const std::string&) override {
-#if defined(UDB_HAS_MYSQL)
-        connected_ = true;   // real libmysqlclient wiring goes here
-#else
-        throw driver_not_available("mysql");
-#endif
-    }
-    void disconnect() override { connected_ = false; }
-    bool is_connected() const override { return connected_; }
-    std::string kind() const override { return "mysql"; }
-    void create_table(const std::string&, const std::vector<std::pair<std::string,std::string>>&) override {}
-    void drop_table(const std::string&) override {}
-    void insert(const std::string&, const Row&) override {}
-    void update(const std::string&, const Row&, const std::string&) override {}
-    void remove(const std::string&, const std::string&) override {}
-    std::unique_ptr<RecordStream> query(const std::string&) override { return std::make_unique<VectorStream>(); }
-    std::unique_ptr<RecordStream> scan_table(const std::string&) override { return std::make_unique<VectorStream>(); }
-    std::vector<std::string> list_tables() override { return {}; }
-};
-class PostgresDriver : public IDatabaseDriver {
-    bool connected_ = false;
-public:
-    void connect(const std::string&) override {
-#if defined(UDB_HAS_POSTGRES)
-        connected_ = true;   // real libpq wiring goes here
-#else
-        throw driver_not_available("postgresql");
-#endif
-    }
-    void disconnect() override { connected_ = false; }
-    bool is_connected() const override { return connected_; }
-    std::string kind() const override { return "postgresql"; }
-    void create_table(const std::string&, const std::vector<std::pair<std::string,std::string>>&) override {}
-    void drop_table(const std::string&) override {}
-    void insert(const std::string&, const Row&) override {}
-    void update(const std::string&, const Row&, const std::string&) override {}
-    void remove(const std::string&, const std::string&) override {}
-    std::unique_ptr<RecordStream> query(const std::string&) override { return std::make_unique<VectorStream>(); }
-    std::unique_ptr<RecordStream> scan_table(const std::string&) override { return std::make_unique<VectorStream>(); }
-    std::vector<std::string> list_tables() override { return {}; }
-};
-class OracleDriver : public IDatabaseDriver {
-    bool connected_ = false;
-public:
-    void connect(const std::string&) override {
-#if defined(UDB_HAS_ORACLE)
-        connected_ = true;   // real OCI wiring goes here
-#else
-        throw driver_not_available("oracle");
-#endif
-    }
-    void disconnect() override { connected_ = false; }
-    bool is_connected() const override { return connected_; }
-    std::string kind() const override { return "oracle"; }
-    void create_table(const std::string&, const std::vector<std::pair<std::string,std::string>>&) override {}
-    void drop_table(const std::string&) override {}
-    void insert(const std::string&, const Row&) override {}
-    void update(const std::string&, const Row&, const std::string&) override {}
-    void remove(const std::string&, const std::string&) override {}
-    std::unique_ptr<RecordStream> query(const std::string&) override { return std::make_unique<VectorStream>(); }
-    std::unique_ptr<RecordStream> scan_table(const std::string&) override { return std::make_unique<VectorStream>(); }
-    std::vector<std::string> list_tables() override { return {}; }
-};
+#include "udb_enterprise.hpp"
 
 // ---- factory + facade -------------------------------------------------------
 inline std::unique_ptr<IDatabaseDriver> make_driver(const std::string& type) {
@@ -565,9 +573,30 @@ inline std::unique_ptr<IDatabaseDriver> make_driver(const std::string& type) {
 #ifdef UDB_HAS_SQLITE
     if (type == "sqlite")     return std::make_unique<SqliteDriver>();
 #endif
-    if (type == "mysql")      return std::make_unique<MySqlDriver>();
-    if (type == "postgresql") return std::make_unique<PostgresDriver>();
-    if (type == "oracle")     return std::make_unique<OracleDriver>();
+    {
+        std::string t = type; for (auto& c : t) c = (char)std::tolower((unsigned char)c);
+        if (t == "postgresql" || t == "postgres" || t == "pgsql") {
+#ifdef UDB_HAS_POSTGRES
+            return std::make_unique<PostgresDriver>("postgresql");
+#else
+            throw driver_not_available("postgresql (built without libpq)");
+#endif
+        }
+        if (t == "mysql" || t == "mariadb") {
+#ifdef UDB_HAS_MYSQL
+            return std::make_unique<MySqlDriver>(t);
+#else
+            throw driver_not_available(t + " (built without the MySQL/MariaDB client library)");
+#endif
+        }
+        if (t == "odbc" || t == "sqlserver" || t == "mssql" || t == "oracle" || t == "db2") {
+#ifdef UDB_HAS_ODBC
+            return std::make_unique<OdbcDriver>(t);
+#else
+            throw driver_not_available(t + " (built without ODBC)");
+#endif
+        }
+    }
     throw database_exception("unknown driver: " + type);
 }
 

@@ -41,11 +41,22 @@ HEADER_FILES = {
     "universal_db":  ("universal_db.hpp",),
     "entity_editor": ("entity_editor.hpp", "entity.editor.hpp"),
     "webtable":      ("webtable_system.hpp", "web_table_system.hpp"),
+    "value_format":  ("value_format.hpp",),
+    "udb_enterprise": ("udb_enterprise.hpp",),     # included by universal_db.hpp; copied, never #included directly
 }
 INCLUDE_ORDER = list(HEADER_FILES)
 
 FILE_DRIVERS = {"csv", "tsv", "json", "jsonl", "xml", "yaml", "ini", "rss", "atom"}
-SERVER_DRIVERS = {"mysql", "postgresql", "oracle"}
+SERVER_DRIVERS = {"mysql", "mariadb", "postgresql", "postgres", "pgsql", "odbc", "sqlserver", "mssql", "oracle", "db2"}
+PROC_KINDS = {"function", "procedure"}
+
+
+def driver_family(drv):
+    """Which client library a driver needs: sqlite | postgres | mysql | odbc | None."""
+    if drv in ("postgresql", "postgres", "pgsql"): return "postgres"
+    if drv in ("mysql", "mariadb"): return "mysql"
+    if drv in ("odbc", "sqlserver", "mssql", "oracle", "db2"): return "odbc"
+    return "sqlite" if drv == "sqlite" else None
 SQL_DRIVERS = {"sqlite"} | SERVER_DRIVERS
 UDB_DRIVERS = SQL_DRIVERS | FILE_DRIVERS | {"memory"}
 VALID_DRIVERS = UDB_DRIVERS | {"mapdb"}
@@ -136,6 +147,129 @@ def class_name(spec):
 # ============================================================================
 # LOADING & VALIDATION
 # ============================================================================
+
+FMT_KINDS = {"plain": "plain", "int": "int", "integer": "int", "dec": "dec", "decimal": "dec", "number": "dec",
+             "sci": "sci", "scientific": "sci", "eng": "eng", "engineering": "eng", "sig": "sig", "hex": "hex",
+             "oct": "oct", "bin": "bin", "binary": "bin", "pct": "pct", "percent": "pct", "cur": "cur", "currency": "cur",
+             "bytes": "bytes", "size": "bytes", "bits": "bits", "bitrate": "bits", "measure": "measure", "si": "measure",
+             "dur": "dur", "duration": "dur", "text": "text"}
+FMT_LITERAL_HEADS = {"date", "time", "datetime", "localdate", "localtime", "localdatetime", "img", "picture"}
+FMT_ROUND = {"nearest", "half-up", "even", "bankers", "up", "ceil", "down", "floor", "trunc"}
+FMT_LOCALE = {"us", "en", "eu", "de", "fr", "ch", "in"}
+
+
+def _fmt_byte_unit(tok):
+    t = tok.lower()
+    if not t or t[0] not in "bkmgtpe":
+        return False
+    rest = t[1:]
+    return rest == "" if t[0] == "b" else rest in ("", "b", "ib")
+
+
+def check_format_spec(spec):
+    """Return None if `spec` is a valid format spec, else a message. Mirrors vf::parse."""
+    s = spec.strip()
+    if not s:
+        return None
+    head, _, rest = s.partition(":")
+    head = head.lower()
+    if head in FMT_LITERAL_HEADS:
+        return None
+    kind = FMT_KINDS.get(head)
+    if kind is None:
+        return f"unknown format '{head}'"
+    numeric = kind in ("int", "dec", "pct", "cur", "plain")
+    unit_seen = False
+    for tok in rest.split(":"):
+        if not tok:
+            continue
+        lt = tok.lower()
+        if lt == "group" and (numeric or kind in ("measure", "bytes", "bits")): continue
+        if lt == "nogroup" and numeric: continue
+        if lt in FMT_ROUND and (numeric or kind in ("bytes", "bits", "measure", "sci")): continue
+        if lt in FMT_LOCALE and (numeric or kind in ("bytes", "measure")): continue
+        if lt.isdigit():
+            if int(lt) > 60: return f"number {lt} is too large"
+            if kind in ("plain", "dur"): return f"'{lt}' is not allowed here"
+            continue
+        if lt == "upper" and kind in ("hex", "sci"): continue
+        if lt == "pad0" and kind in ("hex", "oct", "bin"): continue
+        if (lt, kind) in (("0x", "hex"), ("0o", "oct"), ("0b", "bin")): continue
+        if kind == "cur" and lt in ("acct", "code", "suffix", "sign"): continue
+        if kind == "cur" and not unit_seen and len(lt) == 3 and lt.isalpha():
+            unit_seen = True; continue
+        if kind in ("bytes", "bits") and lt in ("si", "iec", "jedec"): continue
+        if kind == "bytes" and not unit_seen:
+            if not _fmt_byte_unit(tok): return f"unknown option '{tok}'"
+            unit_seen = True; continue
+        if kind == "measure" and lt == "ascii": continue
+        if kind == "measure" and not unit_seen:
+            unit_seen = True; continue
+        if kind == "dur" and lt in ("days", "short", "long", "clock", "iso"): continue
+        if kind == "text" and lt in ("left", "right", "center", "ellipsis"): continue
+        return f"unknown option '{tok}'"
+    if kind == "measure" and not unit_seen:
+        return "measure needs a unit, e.g. measure:Hz"
+    return None
+
+
+def check_procedure(d, drivers, what):
+    """Validate a procedure source or call: backend, name, kind, args. Normalises args in place."""
+    be = d.get("backend")
+    if be not in drivers:
+        fail(f"{what} references unknown backend '{be}'")
+    drv = drivers[be]
+    if drv not in SERVER_DRIVERS:
+        fail(f"{what}: stored procedures need an enterprise database backend "
+             f"(postgresql, mysql/mariadb, or odbc: sqlserver, oracle, db2), not '{drv}'")
+    name = str(d.get("procedure") or "")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){0,2}", name):
+        fail(f"{what}: procedure '{name}' must be a plain name or schema.name (letters, digits, _ and $; no quotes)")
+    fam = driver_family(drv)
+    kind = str(d.get("kind") or ("function" if fam == "postgres" else "")).lower()
+    if kind and kind not in PROC_KINDS:
+        fail(f"{what}: kind must be one of {sorted(PROC_KINDS)}, got '{kind}'")
+    if fam == "odbc" and kind:
+        fail(f"{what}: 'kind' does not apply to {drv}; ODBC uses the {{call ...}} escape")
+    d["kind"] = kind
+    d["return_value"] = bool(d.get("return_value"))
+    if d["return_value"] and fam != "odbc":
+        fail(f"{what}: return_value is available through ODBC (SQL Server and similar) only; "
+             f"on {drv} use an OUT parameter or kind: function")
+    args = as_list(d.get("args"), f"{what} args")
+    seen = set()
+    for a in args:
+        if not isinstance(a, dict) or "name" not in a:
+            fail(f"{what}: every arg needs a name")
+        check_ident(a["name"], f"{what} arg name")
+        if a["name"] in seen:
+            fail(f"{what}: duplicate arg '{a['name']}'")
+        seen.add(a["name"])
+        a["dir"] = str(a.get("dir") or "in").lower()
+        check_enum(a["dir"], {"in", "out", "inout"}, f"{what} arg '{a['name']}' dir")
+        a["type"] = str(a.get("type") or "string").lower()
+        check_enum(a["type"], set(TYPES), f"{what} arg '{a['name']}' type")
+        size = a.get("size", 4096)
+        if not isinstance(size, int) or isinstance(size, bool) or not 1 <= size <= 1_000_000:
+            fail(f"{what} arg '{a['name']}': size must be an integer between 1 and 1000000")
+        a["size"] = size
+        if a["dir"] != "out":
+            src = str(a.get("source") or "abi").lower()
+            check_enum(src, {"abi", "literal", "env"}, f"{what} arg '{a['name']}' source")
+            a["source"] = src
+            if src == "literal" and "value" not in a:
+                fail(f"{what} arg '{a['name']}': literal source requires value")
+            if src == "env" and not a.get("var"):
+                fail(f"{what} arg '{a['name']}': env source requires var")
+            if src == "abi":
+                a["param"] = check_ident(a.get("param") or a["name"], f"{what} arg '{a['name']}' param")
+    d["args"] = args
+    rs = d.get("result_set", 0 if (fam == "postgres" and kind == "procedure") else 1)
+    if not isinstance(rs, int) or isinstance(rs, bool) or rs < 0:
+        fail(f"{what}: result_set must be 0 (none) or the 1-based number of the result set to use")
+    d["result_set"] = rs
+    d["has_outputs"] = d["return_value"] or any(a["dir"] != "in" for a in args)
+
 
 def check_ident(name, what):
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
@@ -246,9 +380,6 @@ def load_spec(path, overrides=None):
             fail(f"backend '{b['name']}' requires a uri")
         b["driver"], b["uri"] = drv, uri
         drivers[b["name"]] = drv
-        if drv in SERVER_DRIVERS:
-            warn(f"backend '{b['name']}': the bundled {drv} driver is a placeholder; "
-                 f"calls that use it will return an error")
         if b.get("credentials_env"):
             warn(f"backend '{b['name']}': credentials_env values are never written into "
                  f"the source; set those variables in the environment")
@@ -256,7 +387,7 @@ def load_spec(path, overrides=None):
     for s in sources:
         n = s["name"]
         st = str(s.get("type") or "").lower()
-        check_enum(st, {"sql", "file", "abi", "literal", "env"}, f"source '{n}' type")
+        check_enum(st, {"sql", "file", "abi", "literal", "env", "procedure"}, f"source '{n}' type")
         s["type"] = st
         if st == "sql":
             if s.get("backend") not in drivers:
@@ -268,6 +399,8 @@ def load_spec(path, overrides=None):
                 fail(f"sql source '{n}': mapdb has no SQL query engine")
             if drv not in SQL_DRIVERS:
                 check_simple_sql(s["sql"], s.get("params"), f"source '{n}'", drv)
+        elif st == "procedure":
+            check_procedure(s, drivers, f"source '{n}'")
         elif st == "file":
             s["format"] = str(s.get("format") or "").lower()
             s["format"] = FORMAT_ALIASES.get(s["format"], s["format"])
@@ -291,6 +424,12 @@ def load_spec(path, overrides=None):
         elif st == "env" and not s.get("var"):
             fail(f"env source '{n}' requires var")
 
+    for s in list(sources):
+        if s["type"] == "procedure" and s.get("outputs_source"):
+            on = check_ident(s["outputs_source"], f"source '{s['name']}' outputs_source")
+            if any(x["name"] == on for x in sources):
+                fail(f"source '{s['name']}': outputs_source '{on}' collides with another source")
+            sources.append({"name": on, "type": "proc_outputs", "parent": s["name"]})
     source_names = {s["name"] for s in sources}
     for t in transforms:
         for inp in string_list(t.get("inputs"), f"transform '{t['name']}' inputs"):
@@ -299,6 +438,15 @@ def load_spec(path, overrides=None):
         t["output_format"] = str(t.get("output_format") or "text").lower()
         check_enum(t["output_format"], OUTPUT_FORMATS,
                    f"transform '{t['name']}' output_format")
+        fm = as_map(t.get("formats"), f"transform '{t['name']}' formats")
+        for key, sp in fm.items():
+            if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)?", str(key)):
+                fail(f"transform '{t['name']}' formats: key '{key}' must be a column, parameter or source.column name")
+            err = check_format_spec(str(sp))
+            if err:
+                fail(f"transform '{t['name']}' formats['{key}']: bad format '{sp}': {err}")
+        t["formats"] = {str(k): str(v) for k, v in fm.items()}
+        parse_template(str(t.get("template") or ""), f"transform '{t['name']}'")
 
     transform_names = {t["name"] for t in transforms}
     for m in methods:
@@ -316,6 +464,12 @@ def load_spec(path, overrides=None):
                 fail(f"method '{n}' references unknown source '{sn}'")
         if m.get("transform") and m["transform"] not in transform_names:
             fail(f"method '{n}' references unknown transform '{m['transform']}'")
+        call = as_map(m.get("call"), f"method '{n}' call")
+        if call:
+            if m.get("async") or m["sources"] or m.get("transform") or m.get("update"):
+                fail(f"method '{n}': call cannot be combined with async, sources, transform or update")
+            call["name"] = n
+            check_procedure(call, drivers, f"method '{n}' call")
         upd = as_map(m.get("update"), f"method '{n}' update")
         if upd:
             if m.get("async"):
@@ -327,6 +481,8 @@ def load_spec(path, overrides=None):
                 fail(f"method '{n}' update references unknown backend '{upd.get('backend')}'")
             if drv == "mapdb":
                 fail(f"method '{n}': the mapdb backend has no SQL engine and cannot execute updates")
+            if m.get("call"):
+                fail(f"method '{n}': update cannot be combined with call")
             if drv not in SQL_DRIVERS:
                 check_simple_sql(str(upd.get("sql") or ""), upd.get("params"),
                                  f"method '{n}' update", drv)
@@ -420,35 +576,73 @@ def check_simple_sql(sql, bindings, what, driver):
              f"UPDATE t SET c = v [WHERE ...], DELETE FROM t [WHERE ...])")
 
 
+def binding_value(text, binds, ptypes, what):
+    """C++ gc::value expression for the :text placeholder."""
+    b = binds.get(text, {"name": text, "source": "abi"})
+    src = str(b.get("source") or "abi").lower()
+    if src == "abi":
+        if text not in ptypes:
+            fail(f"{what}: nothing supplies :{text} (add a method param or a binding)")
+        return f"gc::value(p_{text})"
+    if src == "literal":
+        if "value" not in b:
+            fail(f"{what}: literal binding '{text}' requires value")
+        return literal_value(b["value"])
+    if src == "env":
+        if not b.get("var"):
+            fail(f"{what}: env binding '{text}' requires var")
+        return f"gc::value(env_value({lit(b['var'])}))"
+    fail(f"{what}: binding source '{src}' is not supported")
+
+
 def sql_lines(sql, bindings, params, backslash, what):
-    """C++ statements building `sql` from the template and typed bindings."""
+    """C++ statements building `sql` from the template, values quoted as literals (sqlite, memory, files)."""
     ptypes = {p["name"]: p["type"] for p in params}
-    binds = {}
-    for b in named_list(bindings, "binding"):
-        binds[b["name"]] = b
+    binds = {b["name"]: b for b in named_list(bindings, "binding")}
     lines = ["  std::string sql;"]
     for is_param, text in split_sql(sql, what):
         if not is_param:
             if text:
                 lines.append(f"  sql += {lit(text)};")
             continue
-        b = binds.get(text, {"name": text, "source": "abi"})
-        src = str(b.get("source") or "abi").lower()
-        if src == "abi":
-            if text not in ptypes:
-                fail(f"{what}: nothing supplies :{text} (add a method param or a binding)")
-            value = f"gc::value(p_{text})"
-        elif src == "literal":
-            if "value" not in b:
-                fail(f"{what}: literal binding '{text}' requires value")
-            value = literal_value(b["value"])
-        elif src == "env":
-            if not b.get("var"):
-                fail(f"{what}: env binding '{text}' requires var")
-            value = f"gc::value(env_value({lit(b['var'])}))"
-        else:
-            fail(f"{what}: binding source '{src}' is not supported")
+        value = binding_value(text, binds, ptypes, what)
         lines.append(f"  sql += sql_literal({value}, {'true' if backslash else 'false'});")
+    return lines
+
+
+def sql_bound_lines(sql, bindings, params, what):
+    """C++ statements building text parts and bound values for an enterprise driver (parts.size() == vals.size() + 1)."""
+    ptypes = {p["name"]: p["type"] for p in params}
+    binds = {b["name"]: b for b in named_list(bindings, "binding")}
+    lines = ["  std::vector<std::string> parts; std::vector<udb::Value> vals;"]
+    for is_param, text in split_sql(sql, what):
+        if not is_param:
+            lines.append(f"  parts.push_back({lit(text)});")
+        else:
+            lines.append(f"  vals.push_back(to_udb({binding_value(text, binds, ptypes, what)}));")
+    return lines
+
+
+def proc_call_lines(d, params, what, drivers, result_var="res"):
+    """C++ statements that call the stored procedure described by `d`; leaves `udb::ProcResult res`."""
+    ptypes = {p["name"] for p in params}
+    dirs = {"in": "udb::ProcArg::In", "out": "udb::ProcArg::Out", "inout": "udb::ProcArg::InOut"}
+    lines = ["  std::vector<udb::ProcArg> args;"]
+    for a in d["args"]:
+        if a["dir"] == "out":
+            value = "udb::Value{}"
+        else:
+            if a["source"] == "abi":
+                if a["param"] not in ptypes:
+                    fail(f"{what}: arg '{a['name']}' needs a method param named '{a['param']}' (or give it a literal/env source)")
+                value = f"to_udb(gc::value(p_{a['param']}))"
+            elif a["source"] == "literal":
+                value = f"to_udb({literal_value(a['value'])})"
+            else:
+                value = f"to_udb(gc::value(env_value({lit(a['var'])})))"
+        lines.append(f"  args.push_back(make_arg({lit(a['name'])}, {value}, {dirs[a['dir']]}, \"{a['type']}\", {a['size']}));")
+    lines.append(f"  udb::ProcOptions opt; opt.kind = \"{d['kind']}\"; opt.want_return = {'true' if d['return_value'] else 'false'};")
+    lines.append(f"  udb::ProcResult {result_var} = be_{d['backend']}->driver().call_procedure({lit(d['procedure'])}, args, opt);")
     return lines
 
 
@@ -467,7 +661,7 @@ def literal_value(v):
 # ============================================================================
 
 TAG = re.compile(r"\{\{([^{}]*)\}\}")
-TAG_BODY = re.compile(r"\s*([#/]?)\s*([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?\s*")
+TAG_BODY = re.compile(r"\s*([#/]?)\s*([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?\s*(?:\|(.*))?", re.S)
 
 
 def parse_template(tpl, what):
@@ -491,7 +685,15 @@ def parse_template(tpl, what):
         body = TAG_BODY.fullmatch(m.group(1))
         if not body or (body.group(1) and body.group(3)):
             fail(f"{what}: invalid template tag '{m.group(0)}'")
-        mark, name, column = body.groups()
+        mark, name, column, fspec = body.groups()
+        if fspec is not None:
+            fspec = fspec.strip()
+            if mark:
+                fail(f"{what}: a loop tag cannot have a format: '{m.group(0)}'")
+            err = check_format_spec(fspec)
+            if err:
+                fail(f"{what}: bad format in '{m.group(0)}': {err}")
+            fspec = fspec or None
         if mark == "#":
             child = []
             nodes.append(("loop", name, child))
@@ -502,7 +704,7 @@ def parse_template(tpl, what):
                 fail(f"{what}: unmatched {{{{/{name}}}}}")
             nodes = stack.pop()[1]
         else:
-            nodes.append(("var", name, column, quoted))
+            nodes.append(("var", name, column, quoted, fspec))
     text(tpl[pos:])
     if stack:
         fail(f"{what}: {{{{#{stack[-1][0]}}}}} is never closed")
@@ -521,7 +723,16 @@ def referenced_names(nodes):
     return out
 
 
-def template_lines(nodes, fmt, params, sources, what, depth=0, loop=None, ind="  "):
+def default_format(formats, name, column):
+    """The transform's `formats:` entry for a tag: 'source.col' first, then the bare column/param name."""
+    if not formats:
+        return None
+    if column:
+        return formats.get(f"{name}.{column}") or formats.get(column)
+    return formats.get(name)
+
+
+def template_lines(nodes, fmt, params, sources, what, depth=0, loop=None, ind="  ", formats=None):
     """sources maps name -> type for the sources fetched by this method."""
     lines = []
     for node in nodes:
@@ -535,12 +746,19 @@ def template_lines(nodes, fmt, params, sources, what, depth=0, loop=None, ind=" 
             row = f"row{depth}"
             lines.append(f"{ind}for (const gc::row& {row} : src.at(\"{name}\")) {{")
             lines += template_lines(child, fmt, params, sources, what,
-                                    depth + 1, row, ind + "  ")
+                                    depth + 1, row, ind + "  ", formats)
             lines.append(f"{ind}}}")
             continue
-        _, name, column, quoted = node
+        _, name, column, quoted, vspec = node
         q = "true" if quoted else "false"
-        emit = lambda expr: f"{ind}out += emit_value({expr}, \"{fmt}\", {q});"
+        explicit = vspec
+        vspec = vspec or default_format(formats, name, column)
+
+        def emit(expr):
+            if not vspec:
+                return f"{ind}out += emit_value({expr}, \"{fmt}\", {q});"
+            return (f"{ind}{{ static const vf::Spec fs = vf::parse({lit(vspec)}); "
+                    f"out += emit_value(gc::value(fmt_apply(fs, {expr})), \"{fmt}\", {q}); }}")
         if column:
             if name not in sources:
                 fail(f"{what}: {{{{{name}.{column}}}}} refers to unknown source '{name}'")
@@ -563,7 +781,25 @@ def template_lines(nodes, fmt, params, sources, what, depth=0, loop=None, ind=" 
         else:
             fail(f"{what}: nothing supplies {{{{{name}}}}}")
         if fallback is None:
-            lines.append(f"{ind}out += emit_rows(src.at(\"{name}\"), \"{fmt}\");")
+            if explicit:
+                fail(f"{what}: a format cannot be applied to all rows of '{name}'; format a column ({{{{{name}.column|{explicit}}}}}) "
+                     f"or list the column in the transform's formats:")
+            cols = {}
+            if fmt not in ("json", "yaml") and formats:
+                for key, sp in formats.items():
+                    if "." in key:
+                        src_name, col = key.split(".", 1)
+                        if src_name == name:
+                            cols[col] = sp
+                for key, sp in formats.items():
+                    if "." not in key:
+                        cols.setdefault(key, sp)
+            if cols:
+                entries = ", ".join(f"{{{lit(c)}, vf::parse({lit(sp)})}}" for c, sp in sorted(cols.items()))
+                lines.append(f"{ind}{{ static const ColFormats cf = {{{entries}}}; "
+                             f"out += emit_rows(src.at(\"{name}\"), \"{fmt}\", &cf); }}")
+            else:
+                lines.append(f"{ind}out += emit_rows(src.at(\"{name}\"), \"{fmt}\");")
         elif loop:
             lines.append(emit(f"gc::rget({loop}, \"{name}\") ? *gc::rget({loop}, \"{name}\") "
                               f": {fallback}"))
@@ -605,6 +841,7 @@ def path_lines(template, params, what, var="path"):
 def analyze_subsystems(spec):
     uses = {k: False for k in HEADER_FILES}
     uses["gencontainer"] = True            # value types used by every component
+    uses["value_format"] = True            # {{value|spec}} formatting layer
     for b in spec.get("backends", []):
         uses["mapdb" if b["driver"] == "mapdb" else "universal_db"] = True
     for s in spec.get("sources", []):
@@ -631,7 +868,15 @@ def plan_methods(spec):
                                            f"transform '{t['name']}'")
             needed += [x for x in referenced_names(plan["nodes"])
                        if x in sources and x not in params]
-        plan["sources"] = list(dict.fromkeys(needed))
+        ordered = []
+        for sn in dict.fromkeys(needed):
+            if sources[sn]["type"] == "proc_outputs" and sources[sn]["parent"] not in ordered:
+                ordered.append(sources[sn]["parent"])        # the outputs come from the procedure's own call
+            if sn not in ordered:
+                ordered.append(sn)
+        plan["sources"] = ordered
+        if m.get("call"):
+            proc_call_lines(m["call"], m["params"], f"method '{n}' call", {})
         for sn in plan["sources"]:
             s = sources[sn]
             what = f"method '{n}' source '{sn}'"
@@ -640,6 +885,8 @@ def plan_methods(spec):
                     if req not in params:
                         fail(f"{what} requires param '{req}'")
                 path_lines(s["path_template"], m["params"], what)
+            elif s["type"] == "procedure":
+                proc_call_lines(s, m["params"], what, {})
             elif s["type"] == "abi":
                 key = s.get("abi_method") or sn
                 if key not in params:
@@ -669,6 +916,20 @@ namespace {
 cppux::value failure(const std::string& why) {   // R4: typed failure
   return cppux::value::record({{"ok", cppux::value(false)}, {"err", cppux::value(why)}});
 }
+
+vf::Value to_vf(const gc::value& v) {
+  return std::visit([](const auto& x) -> vf::Value {
+    using X = std::decay_t<decltype(x)>;
+    if constexpr (std::is_same_v<X, std::monostate>) return std::monostate{};
+    else if constexpr (std::is_same_v<X, bool>) return x;
+    else if constexpr (std::is_integral_v<X>) return static_cast<long long>(x);
+    else if constexpr (std::is_same_v<X, double>) return x;
+    else if constexpr (std::is_same_v<X, std::string>) return x;
+    else throw vf::format_error("binary values cannot be formatted");
+  }, v);
+}
+std::string fmt_apply(const vf::Spec& s, const gc::value& v) { return vf::apply(s, to_vf(v)); }
+using ColFormats = std::vector<std::pair<std::string, vf::Spec>>;
 
 std::string env_value(const std::string& name) {
   const char* v = std::getenv(name.c_str());
@@ -777,8 +1038,14 @@ std::string emit_value(const gc::value& v, const std::string& fmt, bool quoted) 
 }
 
 // {{source}}: all rows, serialized per output_format.
-std::string emit_rows(const std::vector<gc::row>& rows, const std::string& fmt) {
+std::string emit_rows(const std::vector<gc::row>& rows, const std::string& fmt, const ColFormats* cf = nullptr) {
   std::string out;
+  // column formats apply to the text-like serialisations only; json/yaml keep raw typed values
+  auto cell = [&](const std::pair<std::string, gc::value>& kv) -> gc::value {
+    if (cf && fmt != "json" && fmt != "yaml")
+      for (const auto& c : *cf) if (c.first == kv.first) return gc::value(fmt_apply(c.second, kv.second));
+    return kv.second;
+  };
   if (fmt == "json") {
     out = "[";
     for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -800,7 +1067,7 @@ std::string emit_rows(const std::vector<gc::row>& rows, const std::string& fmt) 
     if (fmt == "xml") out += "<record>";
     else if (fmt == "html") out += "<tr>";
     for (std::size_t j = 0; j < r.size(); ++j) {
-      const std::string v = emit_value(r[j].second, fmt, false);
+      const std::string v = emit_value(cell(r[j]), fmt, false);
       if (fmt == "xml") out += "<" + r[j].first + ">" + v + "</" + r[j].first + ">";
       else if (fmt == "html") out += "<td>" + v + "</td>";
       else if (fmt == "yaml") out += (j ? "  " : "- ") + emit_value(gc::value(r[j].first), fmt, false) + ": " + v + "\n";
@@ -906,10 +1173,9 @@ std::vector<gc::row> read_webtable(const std::string& path) {
 '''
 
 UDB_HELPER = r'''
-std::vector<gc::row> drain(udb::RecordStream& stream) {
+std::vector<gc::row> rows_to_gc(const std::vector<udb::Row>& rows) {
   std::vector<gc::row> out;
-  udb::Row in;
-  while (stream.next(in)) {
+  for (const udb::Row& in : rows) {
     std::map<std::string, udb::Value> ordered(in.begin(), in.end());
     gc::row row;
     for (const auto& kv : ordered)
@@ -923,6 +1189,35 @@ std::vector<gc::row> drain(udb::RecordStream& stream) {
     out.push_back(std::move(row));
   }
   return out;
+}
+std::vector<gc::row> drain(udb::RecordStream& stream) {
+  std::vector<udb::Row> rows; udb::Row in;
+  while (stream.next(in)) rows.push_back(std::move(in));
+  return rows_to_gc(rows);
+}
+udb::Value to_udb(const gc::value& v) {
+  return std::visit([](const auto& x) -> udb::Value {
+    using X = std::decay_t<decltype(x)>;
+    if constexpr (std::is_same_v<X, std::monostate>) return std::monostate{};
+    else if constexpr (std::is_same_v<X, bool>) return x;
+    else if constexpr (std::is_integral_v<X>) return static_cast<long long>(x);
+    else return x;                                   // double, string, bytes
+  }, v);
+}
+udb::ProcArg make_arg(const std::string& name, udb::Value v, udb::ProcArg::Dir dir, const char* type, int size) {
+  udb::ProcArg a; a.name = name; a.value = std::move(v); a.dir = dir; a.type = type; a.size = size; return a;
+}
+// rows of the n-th (1-based) result set; 0 = none. Asking for a set the procedure did not return is an error.
+std::vector<gc::row> proc_rows(const udb::ProcResult& r, size_t n, const std::string& proc) {
+  if (n == 0) return {};
+  if (n > r.sets.size())
+    throw std::runtime_error("procedure " + proc + " returned " + std::to_string(r.sets.size()) + " result set(s); result_set " + std::to_string(n) + " was requested");
+  return rows_to_gc(r.sets[n - 1]);
+}
+// OUT / INOUT values (and the return value) as one row
+std::vector<gc::row> proc_outputs(const udb::ProcResult& r) {
+  if (r.outputs.empty()) return {};
+  return rows_to_gc({r.outputs});
 }
 '''
 
@@ -981,10 +1276,19 @@ private:
 """
 
 
-def fetch_lines(s, m, drivers):
+def fetch_lines(s, m, drivers, all_sources=None):
     sn, st = s["name"], s["type"]
     what = f"method '{m['name']}' source '{sn}'"
     target = f'src["{sn}"]'
+    if st == "proc_outputs":
+        return []                                       # filled in by the parent procedure source
+    if st == "procedure":
+        children = [c["name"] for c in (all_sources or {}).values() if c.get("type") == "proc_outputs" and c.get("parent") == sn]
+        body = proc_call_lines(s, m["params"], what, drivers)
+        body.append(f"  {target} = proc_rows(res, {s['result_set']}, {lit(s['procedure'])});")
+        for c in children:
+            body.append(f'  src["{c}"] = proc_outputs(res);')
+        return ["  {"] + ["  " + x for x in body] + ["  }"]
     if st == "literal":
         return [f'  {target} = {{ gc::row{{ {{"value", {literal_value(s["value"])}}} }} }};']
     if st == "env":
@@ -998,7 +1302,11 @@ def fetch_lines(s, m, drivers):
         return (["  {"] + ["  " + x for x in path_lines(s["path_template"], m["params"], what)]
                 + [f"    {target} = {reader};", "  }"])
     be, drv = s["backend"], drivers[s["backend"]]
-    body = sql_lines(s["sql"], s.get("params"), m["params"], drv == "mysql", what)
+    if drv in SERVER_DRIVERS:
+        body = sql_bound_lines(s["sql"], s.get("params"), m["params"], what)
+        return (["  {"] + ["  " + x for x in body]
+                + [f"    {target} = drain(*be_{be}->driver().query_bound(parts, vals));", "  }"])
+    body = sql_lines(s["sql"], s.get("params"), m["params"], False, what)
     return (["  {"] + ["  " + x for x in body]
             + [f"    {target} = drain(*be_{be}->query(sql));", "  }"])
 
@@ -1019,16 +1327,31 @@ def emit_method(spec, cname, plan):
     drivers = {b["name"]: b["driver"] for b in spec["backends"]}
     sources = {s["name"]: s for s in spec["sources"]}
     lines = [f"cppux::value {cname}::{m['name']}_impl({signature(m)}) {{"]
+    call = m.get("call")
+    if call:
+        lines += proc_call_lines(call, m["params"], f"method '{m['name']}' call", drivers)
+        ret = re.search(r"->\s*(\w+)", str(m.get("signature", "")))
+        if call["has_outputs"] and not (ret and ret.group(1).lower() == "bool"):
+            lines += ["  std::vector<gc::row> o = proc_outputs(res);",
+                      '  if (o.empty()) return cppux::value(std::string("{}"));',
+                      '  std::string j = emit_rows(o, "json");',
+                      "  return cppux::value(j.substr(1, j.size() - 2));", "}"]
+        else:
+            lines += ["  (void)res;", "  return cppux::value(true);", "}"]
+        return "\n".join(lines)
     upd = m.get("update")
     if upd:
         drv = drivers[upd["backend"]]
-        lines += sql_lines(upd["sql"], upd.get("params"), m["params"], drv == "mysql",
-                           f"method '{m['name']}' update")
-        lines += [f"  be_{upd['backend']}->query(sql);", "  return cppux::value(true);", "}"]
+        if drv in SERVER_DRIVERS:
+            lines += sql_bound_lines(upd["sql"], upd.get("params"), m["params"], f"method '{m['name']}' update")
+            lines += [f"  be_{upd['backend']}->driver().query_bound(parts, vals);", "  return cppux::value(true);", "}"]
+        else:
+            lines += sql_lines(upd["sql"], upd.get("params"), m["params"], False, f"method '{m['name']}' update")
+            lines += [f"  be_{upd['backend']}->query(sql);", "  return cppux::value(true);", "}"]
         return "\n".join(lines)
     lines.append("  std::map<std::string, std::vector<gc::row>> src;")
     for sn in plan["sources"]:
-        lines += fetch_lines(sources[sn], m, drivers)
+        lines += fetch_lines(sources[sn], m, drivers, sources)
     if not plan["transform"]:
         # no transform: return the fetched rows as JSON
         if not plan["sources"]:
@@ -1046,7 +1369,7 @@ def emit_method(spec, cname, plan):
     lines += template_lines(plan["nodes"], t["output_format"],
                             {p["name"] for p in m["params"]},
                             {sn: sources[sn]["type"] for sn in plan["sources"]},
-                            f"method '{m['name']}' transform '{t['name']}'")
+                            f"method '{m['name']}' transform '{t['name']}'", formats=t.get("formats"))
     if plan["write"]:
         fo = spec["publish"]["file_output"]
         lines.append("  {")
@@ -1188,14 +1511,31 @@ def emit_cmake(spec, uses):
 
     sqlite = ""
     if uses["universal_db"]:
-        # universal_db.hpp compiles its SQLite driver whenever sqlite3.h is found
-        required = " REQUIRED" if any(b["driver"] == "sqlite" for b in spec["backends"]) else ""
-        sqlite = f"""find_package(SQLite3{required})
-if(SQLite3_FOUND)
-  target_include_directories({name} PRIVATE ${{SQLite3_INCLUDE_DIRS}})
-  target_link_libraries({name} PRIVATE ${{SQLite3_LIBRARIES}})
-endif()
-"""
+        # universal_db.hpp compiles each database driver in only when its client library is available, so
+        # a component links exactly the libraries its backends use and every other driver is compiled out.
+        used = {driver_family(b["driver"]) for b in spec["backends"]}
+        parts = ["# --- database client libraries (only the ones this component's backends use) ---"]
+        if "sqlite" in used:
+            parts += ["find_package(SQLite3 REQUIRED)", f"target_include_directories({name} PRIVATE ${{SQLite3_INCLUDE_DIRS}})",
+                      f"target_link_libraries({name} PRIVATE ${{SQLite3_LIBRARIES}})"]
+        else:
+            parts.append(f"target_compile_definitions({name} PRIVATE UDB_NO_SQLITE)")
+        if "postgres" in used:
+            parts += ["find_package(PostgreSQL REQUIRED)", f"target_link_libraries({name} PRIVATE PostgreSQL::PostgreSQL)"]
+        else:
+            parts.append(f"target_compile_definitions({name} PRIVATE UDB_NO_POSTGRES)")
+        if "mysql" in used:
+            parts += ["find_path(UDB_MYSQL_INCLUDE_DIR NAMES mysql.h PATH_SUFFIXES mariadb mysql REQUIRED)",
+                      "find_library(UDB_MYSQL_LIBRARY NAMES mariadb mysqlclient REQUIRED)",
+                      f"target_include_directories({name} PRIVATE ${{UDB_MYSQL_INCLUDE_DIR}})",
+                      f"target_link_libraries({name} PRIVATE ${{UDB_MYSQL_LIBRARY}})"]
+        else:
+            parts.append(f"target_compile_definitions({name} PRIVATE UDB_NO_MYSQL)")
+        if "odbc" in used:
+            parts += ["find_package(ODBC REQUIRED)", f"target_link_libraries({name} PRIVATE ODBC::ODBC)"]
+        else:
+            parts.append(f"target_compile_definitions({name} PRIVATE UDB_NO_ODBC)")
+        sqlite = "\n".join(parts) + "\n"
     flags = "".join(f'\ntarget_compile_options({name} PRIVATE "{cpp_escape(f)}")'
                     for f in build["extra_flags"])
     return f"""# Generated by gen_data_component.py
@@ -1262,7 +1602,7 @@ def find_headers(uses):
     here = Path(__file__).resolve().parent
     found = {}
     # universal_db.hpp includes entity_editor.hpp itself, so it must travel with it
-    wanted = dict(uses, entity_editor=uses["entity_editor"] or uses["universal_db"])
+    wanted = dict(uses, entity_editor=uses["entity_editor"] or uses["universal_db"], udb_enterprise=uses["universal_db"])
     for key in INCLUDE_ORDER:
         if not wanted[key]:
             continue
