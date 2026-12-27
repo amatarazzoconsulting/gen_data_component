@@ -1,0 +1,50 @@
+# PostgreSQL: bound parameters, a set-returning function, a procedure with INOUT, a function with OUT.
+# In production the uri is a libpq connection string or postgresql:// URL, usually built from ${VARS}.
+metadata: { name: pg_accounts, version: 1.0.0, kind: service_component }
+
+backends:
+  - { name: erp, driver: postgresql, uri: "${UDB_TEST_PG}" }
+
+sources:
+  - name: found                       # plain SQL, parameters bound by the server ($1, $2 ...)
+    type: sql
+    backend: erp
+    sql: "SELECT id, owner, balance FROM accounts WHERE owner = :who"
+  - name: rich                        # a stored function that returns rows
+    type: procedure
+    backend: erp
+    procedure: list_accounts
+    kind: function
+    args: [ { name: min_balance, param: floor } ]
+
+transforms:
+  - { name: as_json, output_format: json, template: "{{found}}" }
+  - { name: lines, template: "{{#rich}}{{id}}:{{owner}}:{{balance|cur:USD:group}} {{/rich}}" }
+
+publish:
+  abi:
+    methods:
+      - { name: find, signature: "(string) -> string", params: [ { name: who, type: string } ], sources: [ found ], transform: as_json }
+      - { name: rich_accounts, signature: "(number) -> string", params: [ { name: floor, type: number } ], sources: [ rich ], transform: lines }
+      - name: adjust                  # CALL adjust_balance(p_id, p_delta, INOUT new_balance)
+        signature: "(integer, number) -> string"
+        params: [ { name: id, type: integer }, { name: delta, type: number } ]
+        call:
+          backend: erp
+          procedure: adjust_balance
+          kind: procedure
+          args:
+            - { name: p_id, param: id }
+            - { name: p_delta, param: delta }
+            - { name: new_balance, dir: inout, type: number, source: literal, value: 0 }
+      - name: add                     # SELECT * FROM add_numbers(a, b)  with OUT total
+        signature: "(integer, integer) -> string"
+        params: [ { name: x, type: integer }, { name: y, type: integer } ]
+        call:
+          backend: erp
+          procedure: add_numbers
+          kind: function
+          args:
+            - { name: a, param: x }
+            - { name: b, param: y }
+            - { name: total, dir: out, type: integer }

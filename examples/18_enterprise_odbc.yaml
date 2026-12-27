@@ -1,0 +1,36 @@
+# ODBC: SQL Server and Oracle (and DB2 ...) through the vendor's ODBC driver. Needs the driver installed
+# on the host. Credentials come from the environment, never from this file.
+metadata: { name: erp_odbc, version: 1.0.0, kind: service_component }
+
+backends:
+  - name: mssql
+    driver: sqlserver
+    uri: "Driver={ODBC Driver 18 for SQL Server};Server=${MSSQL_HOST};Database=erp;UID=${MSSQL_USER};PWD=${MSSQL_PASSWORD};Encrypt=yes"
+  - name: ora
+    driver: oracle
+    uri: "Driver={Oracle 19 ODBC driver};DBQ=//${ORA_HOST}:1521/ERP;UID=${ORA_USER};PWD=${ORA_PASSWORD}"
+
+sources:
+  - name: invoice                     # {? = call dbo.usp_get_invoice(?, ?)}: return code, OUT status, result set
+    type: procedure
+    backend: mssql
+    procedure: dbo.usp_get_invoice
+    return_value: true
+    outputs_source: invoice_status
+    args:
+      - { name: invoice_id, param: id }
+      - { name: status, dir: out, type: string, size: 32 }
+  - name: staff                       # ordinary SQL, parameters bound through SQLBindParameter
+    type: sql
+    backend: ora
+    sql: "SELECT empno, ename, sal FROM emp WHERE deptno = :dept ORDER BY empno"
+
+transforms:
+  - { name: inv_text, template: "rc={{invoice_status.return_value}} status={{invoice_status.status}} lines={{invoice.count}}" }
+  - { name: staff_csv, output_format: csv, formats: { SAL: "cur:USD:group" }, template: "{{staff}}" }
+
+publish:
+  abi:
+    methods:
+      - { name: invoice_info, signature: "(integer) -> string", params: [ { name: id, type: integer } ], sources: [ invoice, invoice_status ], transform: inv_text }
+      - { name: staff_report, signature: "(integer) -> string", params: [ { name: dept, type: integer } ], sources: [ staff ], transform: staff_csv }

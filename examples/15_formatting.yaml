@@ -1,0 +1,43 @@
+# The formatting layer: {{value|spec}} in a tag, and `formats:` for default column formats.
+metadata: { name: formatted_report, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: ledger, type: file, format: csv, path_template: "data/ledger.csv" }
+
+transforms:
+  - name: summary
+    template: |
+      Revenue:    {{revenue|cur:USD:group}}
+      Margin:     {{margin|pct:1}}
+      Mass:       {{mass|measure:g}}
+      Clock:      {{hz|measure:Hz:2}}
+      Disk:       {{disk|bytes:1}} ({{disk|bytes:1:iec}}), {{disk|bytes:0:GB}}
+      Avogadro:   {{avogadro|sci:3}}  eng {{avogadro|eng:2}}
+      Uptime:     {{uptime|dur:days}}
+      Generated:  {{stamp|datetime:%A %d %B %Y, %H:%M UTC}}
+
+  # default formats per column; they apply when the template inserts the column
+  - name: ledger_csv
+    output_format: csv
+    formats:
+      date:   "date:%d/%m/%Y"
+      amount: "cur:USD:acct:group"
+      qty:    "int"
+    template: "{{ledger}}"
+
+publish:
+  abi:
+    methods:
+      - name: summary
+        signature: "(number, number, number, number, integer, number, integer, string) -> string"
+        params:
+          - { name: revenue,  type: number }
+          - { name: margin,   type: number }
+          - { name: mass,     type: number }
+          - { name: hz,       type: number }
+          - { name: disk,     type: integer }
+          - { name: avogadro, type: number }
+          - { name: uptime,   type: integer }
+          - { name: stamp,    type: string }
+        transform: summary
+      - { name: ledger, signature: "() -> string", sources: [ ledger ], transform: ledger_csv }

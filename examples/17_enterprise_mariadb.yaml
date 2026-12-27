@@ -1,0 +1,51 @@
+# MySQL / MariaDB stored procedures: result sets, OUT parameters, and `outputs_source`
+# (the OUT values of a call become a one-row source of their own).
+metadata: { name: maria_accounts, version: 1.0.0, kind: service_component }
+
+backends:
+  - { name: erp, driver: mariadb, uri: "${UDB_TEST_MYSQL}" }
+
+sources:
+  - name: acct
+    type: procedure
+    backend: erp
+    procedure: get_account
+    args: [ { name: p_id, param: id } ]
+  - name: second                      # two_sets() returns two result sets; use the second
+    type: procedure
+    backend: erp
+    procedure: two_sets
+    result_set: 2
+  - name: adj                         # adjust_balance(IN id, IN delta, OUT new_balance)
+    type: procedure
+    backend: erp
+    procedure: adjust_balance
+    result_set: 0                     # no rows wanted, only the OUT value
+    outputs_source: adj_out
+    args:
+      - { name: p_id, param: id }
+      - { name: p_delta, param: delta }
+      - { name: new_balance, dir: out, type: number }
+
+transforms:
+  - { name: owner_text, template: "{{acct.owner}} {{acct.balance|dec:1}}" }
+  - { name: second_text, template: "{{second.b}}/{{second.c}}" }
+  - { name: adjusted, template: "{{adj_out.new_balance|cur:EUR:eu:suffix:group}}" }
+
+publish:
+  abi:
+    methods:
+      - { name: acct_owner, signature: "(integer) -> string", params: [ { name: id, type: integer } ], sources: [ acct ], transform: owner_text }
+      - { name: second_set, signature: "() -> string", sources: [ second ], transform: second_text }
+      - name: adjust_report
+        signature: "(integer, number) -> string"
+        params: [ { name: id, type: integer }, { name: delta, type: number } ]
+        sources: [ adj_out ]          # naming the outputs source runs the procedure
+        transform: adjusted
+      - name: touch                   # a procedure called only for its side effect
+        signature: "(integer, string) -> bool"
+        params: [ { name: id, type: integer }, { name: note, type: string } ]
+        call:
+          backend: erp
+          procedure: touch_note
+          args: [ { name: p_id, param: id }, { name: p_note, param: note } ]
