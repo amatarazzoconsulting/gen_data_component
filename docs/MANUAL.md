@@ -1,6 +1,6 @@
 # gen_data_component — Production Manual
 
-Version 1.0 · Applies to `src/gen_data_component.py` and the headers in `src/`
+Version 1.1 · Applies to `src/gen_data_component.py` and the headers in `src/`
 
 > **How to read this manual.** Sections 1–4 get you running. Sections 5–9 are the reference: every key you can put in a definition file, every data format, the SQL support and the template language. Sections 10–13 cover the generated component, building, security and errors. Section 15 is a cookbook of complete use cases. Every output quoted here was produced by running the matching file in [`examples/`](../examples).
 
@@ -80,6 +80,8 @@ At **run time** the component only does the things that genuinely depend on data
 |---|---|
 | `entity.editor.hpp` | Parses and writes CSV, TSV, JSON, JSON Lines, XML, YAML, INI, RSS and Atom into rows. |
 | `universal_db.hpp` | One interface over SQLite, memory tables and the file formats above (as tables), including a small SQL engine for the non-SQL drivers. |
+| `udb_enterprise.hpp` | The enterprise drivers it includes: PostgreSQL (libpq), MySQL/MariaDB and ODBC (SQL Server, Oracle, DB2 …), with bound parameters and stored procedures. |
+| `value_format.hpp` | The formatting layer: numbers, currency, scientific notation, SI measurements, computer sizes, dates, durations. |
 | `web_table_system.hpp` | The WebTable text-table format: typed columns, quoted fields, relationships. |
 | `mapdb_store.hpp` | An embedded store with typed columns and flush-to-disk. |
 | `gencontainer.hpp` | Value types (`gc::value`, `gc::row`) the generated code uses. |
@@ -97,6 +99,11 @@ The generator copies the headers a component needs into its output folder, so a 
 | Run the generator | Python 3.9 or newer and PyYAML (`pip install pyyaml`). |
 | Compile a component | CMake 3.18+, a C++20 compiler (GCC 11+, Clang 14+ or MSVC 2022), the cppux library. |
 | Use the `sqlite` driver | SQLite 3 development headers and library (`libsqlite3-dev` on Debian/Ubuntu, `sqlite` via Homebrew, vcpkg `sqlite3` on Windows). |
+| Use `postgresql` | libpq development files (`libpq-dev`; Windows: the PostgreSQL client libraries). |
+| Use `mysql` / `mariadb` | A client library: `libmariadb-dev` or `libmysqlclient-dev`. |
+| Use `odbc`, `sqlserver`, `oracle`, `db2` | An ODBC driver manager (`unixodbc-dev`; built in on Windows) **and the vendor's ODBC driver** installed on the machine that runs the component (for example Microsoft's "ODBC Driver 18 for SQL Server" or Oracle's Instant Client ODBC package). |
+
+A component links **only** the client libraries its backends use; every other driver is compiled out ([§11.1](#111-the-generated-build)).
 | Run the test suites | g++ (C++17) with sanitizer support, `libsqlite3-dev`, PyYAML. |
 
 The generator was developed and tested with Python 3.12 and GCC 13; the CI workflow in `.github/workflows/ci.yml` exercises Python 3.9–3.12.
@@ -163,6 +170,8 @@ $ python3 src/gen_data_component.py hello.yaml -o gen/hello -v
     universal_db.hpp       --
     entity_editor.hpp      --
     webtable_system.hpp    --
+    value_format.hpp       USED
+    udb_enterprise.hpp     --
   [emit] gen/hello/hello.hpp
   [emit] gen/hello/hello.cpp
   [emit] gen/hello/hello_abi.cpp
@@ -170,6 +179,7 @@ $ python3 src/gen_data_component.py hello.yaml -o gen/hello -v
   [emit] gen/hello/CMakeLists.txt
   [emit] gen/hello/build.sh
   [copy] gen/hello/gencontainer.hpp
+  [copy] gen/hello/value_format.hpp
 
 Generation complete.
 ```
@@ -323,8 +333,8 @@ backends:
 | Key | Required | Meaning |
 |---|:-:|---|
 | `name` | ✅ | Referenced by `sources[].backend` and `update.backend`. |
-| `driver` | ✅ | `sqlite`, `memory`, `csv`, `tsv`, `json`, `jsonl`, `xml`, `yaml`, `ini`, `rss`, `atom`, `mapdb`, or the placeholders `mysql`, `postgresql`, `oracle`. Aliases: `yml`→`yaml`, `ndjson`→`jsonl`, `rdf`→`rss`. |
-| `uri` | for all but `memory` and `sqlite` | A file path (file drivers), a database path or `:memory:` (SQLite; empty means in-memory), or a directory (mapdb). May contain `${VAR}` references. |
+| `driver` | ✅ | File and local: `sqlite`, `memory`, `csv`, `tsv`, `json`, `jsonl`, `xml`, `yaml`, `ini`, `rss`, `atom`, `mapdb`. Enterprise: `postgresql` (`postgres`, `pgsql`), `mysql` (`mariadb`), and the ODBC family `odbc`, `sqlserver` (`mssql`), `oracle`, `db2`. File aliases: `yml`→`yaml`, `ndjson`→`jsonl`, `rdf`→`rss`. |
+| `uri` | for all but `memory` and `sqlite` | A file path (file drivers); a database path or `:memory:` (SQLite; empty means in-memory); a directory (mapdb); or a **connection string** for the enterprise drivers ([§7.4](#74-enterprise-databases)). May contain `${VAR}` references. |
 | `credentials_env` | | Accepted for compatibility and **ignored**; a warning is printed. Credentials are never written into generated source. Put secrets in `${VAR}` references inside `uri` instead. |
 
 **`${VAR}` expansion** happens at run time in `on_init`, not when the component is generated, so secrets never appear in the generated files. If a referenced variable is not set, initialisation fails; the component then stays "not ready" and every call returns `{ok:false, err:"environment variable not set: VAR"}`.
@@ -337,7 +347,7 @@ backends:
 | `memory` | ✅ | ✅ | Small subset ([§7.2](#72-the-sql-subset-for-memory-and-file-drivers)); data is lost when the component unloads |
 | `csv` `tsv` `json` `jsonl` `xml` `yaml` `ini` `rss` `atom` | ✅ | ✅ | Small subset; the whole file is the table, the table name in SQL is ignored |
 | `mapdb` | — | — | None; the store is opened for hand-written use (see [§7.5](#75-mapdb)) |
-| `mysql` `postgresql` `oracle` | ✗ | ✗ | Placeholders: initialisation fails with `driver not available: …`; a warning is printed at generation time |
+| `postgresql` `mysql` `odbc` `sqlserver` `oracle` `db2` | ✅ | ✅ | The server's own SQL, one statement per call, parameters **bound by the driver**; plus stored procedures ([§7.4](#74-enterprise-databases)) |
 
 ### 5.5 `sources`
 
@@ -365,6 +375,31 @@ params:
 `source` is `abi` (the method parameter named `name`; the default), `literal` (needs `value`) or `env` (needs `var`). A placeholder with no parameter and no binding is a generation error.
 
 The rules for what SQL is accepted, and how values are quoted, are in [§7](#7-databases-and-sql).
+
+#### `type: procedure`
+
+Calls a stored procedure or function on an enterprise backend and exposes its **result set** as rows. Full details, per-database behaviour and examples are in [§7.4.3](#743-stored-procedures-and-functions).
+
+| Key | Required | Meaning |
+|---|:-:|---|
+| `backend` | ✅ | A `postgresql`, `mysql`/`mariadb` or ODBC-family backend. |
+| `procedure` | ✅ | The routine's name, `name` or `schema.name` (letters, digits, `_`, `$`; no quotes — the name is validated because it becomes part of the call text). |
+| `kind` | | PostgreSQL: `function` (default; `SELECT * FROM fn(...)`) or `procedure` (`CALL`). MySQL: `procedure` (default) or `function` (`SELECT fn(...) AS return_value`). Not used for ODBC, which always uses the `{call …}` escape. |
+| `args` | | The arguments, **in the routine's order** (below). |
+| `result_set` | | Which result set becomes the rows: a 1-based number, or `0` for none. Default `1` (`0` for PostgreSQL `kind: procedure`, which returns no result sets). Asking for a set the routine did not return fails the call. |
+| `outputs_source` | | Name of an extra, one-row source holding the routine's **OUT/INOUT values** (and `return_value`). Using it in a method or template runs the procedure once and fills both sources. |
+| `return_value` | | `true` to capture the procedure's integer return code as column `return_value` (ODBC, e.g. SQL Server). |
+
+Each entry of `args`:
+
+| Key | Meaning |
+|---|---|
+| `name` | The database parameter name. OUT/INOUT values come back as a column of this name. Must be an identifier. |
+| `dir` | `in` (default), `out` or `inout`. |
+| `param` | For `in`/`inout`: the **method parameter** that supplies the value (default: same as `name`). |
+| `source`, `value`, `var` | Alternatively `source: literal` + `value`, or `source: env` + `var` (default `abi`, meaning the method parameter). |
+| `type` | `string` (default), `integer`, `number`, `boolean`: how an OUT/INOUT value is read back. Declare it — it is also how a `DECIMAL` OUT value becomes a number. |
+| `size` | String OUT/INOUT buffer size for ODBC (default 4096). |
 
 #### `type: file`
 
@@ -419,6 +454,23 @@ transforms:
 | `template` | The template text. Language reference: [§8](#8-the-template-language). |
 | `output_format` | Controls **escaping** of inserted values and how `{{source}}` serialises rows. It does not change the surrounding template text. Default `text`. |
 | `inputs` | Optional list of source names. They are checked to exist but do not affect what is fetched. |
+| `formats` | Optional map of **default format specs** (below). |
+
+`formats:` gives a column (or parameter) a default [format spec](#86-the-formatting-layer-valuespec) so the template stays clean:
+
+```yaml
+transforms:
+  - name: ledger_csv
+    output_format: csv
+    formats:
+      date:   "date:%d/%m/%Y"          # applies to {{date}}, {{ledger.date}} and the `date` column of {{ledger}}
+      amount: "cur:USD:acct:group"
+      qty:    "int"
+      "ledger.qty": "int:nogroup"      # source.column keys win over bare names
+    template: "{{ledger}}"
+```
+
+Defaults apply to tags without their own `|spec`, to the matching column inside loops, and to the columns of `{{source}}` serialisations in the **text, csv, xml and html** output formats. They are not applied when serialising to `json` or `yaml` (those keep raw typed values). Every spec is validated at generation time.
 
 A template can only use names it can resolve for the method that applies it; the check is done per method, at generation time.
 
@@ -445,12 +497,14 @@ methods:
 | `sources` | Sources fetched for this method. |
 | `transform` | Transform applied to the fetched sources. |
 | `update` | An update instead of a read: `{backend, sql, params?}`. Cannot be combined with `sources` or `transform`. |
+| `call` | Calls a stored procedure for its effect and OUT values: `{backend, procedure, kind?, args, return_value?}` (same keys as a procedure source, [§7.4.3](#743-stored-procedures-and-functions)). Cannot be combined with `async`, `sources`, `transform` or `update`. |
 
 **What a method returns**
 
 | The method has… | Result on success |
 |---|---|
 | `update` | Executes the statement; returns `true`. |
+| `call` | Calls the procedure. With OUT/INOUT arguments or a return value it returns them as a JSON object string (`{"new_balance":1000}`); otherwise, or when the signature's return type is `bool`, it returns `true`. |
 | `transform` | The rendered text. If the signature's return type is `bool` the method returns `true` instead (useful when a `file_output` write is the point); if it is `number` the text is converted to a number (a non-numeric text becomes a failure). |
 | `sources` only | A JSON object `{"<source>": [rows], …}`. |
 | neither | A failure: `<name>: no sources, transform or update configured`. |
@@ -730,9 +784,119 @@ Writes to a file backend replace the file atomically ([§6.10](#610-writing-file
 
 A `file` source parses the file on each call and supports `{param}` in the path; a file backend has a fixed path set at `on_init`.
 
-### 7.4 Server databases
+### 7.4 Enterprise databases
 
-`mysql`, `postgresql` and `oracle` are accepted so that definitions can be written ahead of the drivers, but the bundled drivers are placeholders: `on_init` fails with `driver not available: <name>`, and every call returns that failure. A warning is printed at generation time. Quoting for MySQL doubles backslashes in strings, as that dialect requires.
+Three native drivers cover the common corporate databases:
+
+| Driver names | Library | Typical systems |
+|---|---|---|
+| `postgresql` (`postgres`, `pgsql`) | libpq | PostgreSQL (tested with 16) and servers that speak its protocol |
+| `mysql` (`mariadb`) | MySQL/MariaDB C client | MariaDB (tested with 10.11) and MySQL |
+| `odbc`, `sqlserver` (`mssql`), `oracle`, `db2` | the platform's ODBC driver manager **plus the vendor's ODBC driver** | Microsoft SQL Server, Oracle Database, IBM Db2, and any other database with an ODBC driver (see [§7.4.4](#744-what-has-been-verified) for what has and has not been tested) |
+
+`sqlserver`, `mssql`, `oracle` and `db2` are the same ODBC driver under a clearer name (the name appears in error messages). There is no OCI or other proprietary-protocol driver: Oracle and SQL Server are reached through their official ODBC drivers.
+
+A component links only the libraries its backends use, and each driver is compiled in only when its client headers are found ([§11.1](#111-the-generated-build)). If a driver was compiled out, `on_init` fails with `driver not available: postgresql (built without libpq)` (or the equivalent) and every call reports it.
+
+#### 7.4.1 Connection strings
+
+The backend `uri` is the connection string, usually assembled from `${VAR}` references so secrets stay in the environment:
+
+```yaml
+backends:
+  - { name: erp,  driver: postgresql, uri: "host=${PGHOST} port=5432 dbname=erp user=${PGUSER} password=${PGPASSWORD} sslmode=require" }
+  - { name: crm,  driver: mariadb,    uri: "host=${DBHOST};port=3306;dbname=crm;user=${DBUSER};password=${DBPASS};charset=utf8mb4;ssl_ca=/etc/ssl/ca.pem" }
+  - name: bank
+    driver: sqlserver
+    uri: "Driver={ODBC Driver 18 for SQL Server};Server=${MSSQL_HOST};Database=bank;UID=${MSSQL_USER};PWD=${MSSQL_PASSWORD};Encrypt=yes"
+  - name: hr
+    driver: oracle
+    uri: "Driver={Oracle 19 ODBC driver};DBQ=//${ORA_HOST}:1521/HR;UID=${ORA_USER};PWD=${ORA_PASSWORD}"
+```
+
+| Driver | Accepted forms |
+|---|---|
+| PostgreSQL | any libpq connection string (`host=… dbname=… user=… password=… sslmode=… connect_timeout=…`) or a `postgresql://user:password@host/db` URL |
+| MySQL / MariaDB | `host=…;port=…;dbname=…;user=…;password=…;charset=…;socket=…;ssl_ca=…;ssl_cert=…;ssl_key=…` (keys are case-insensitive; `database`/`db` and `uid`/`pwd` are accepted), or `mysql://user:password@host:3306/db`. The default charset is `utf8mb4`. |
+| ODBC | a full ODBC connection string, or `DSN=name;UID=…;PWD=…` for a data source configured on the machine |
+
+The connection is opened once in `on_init` and kept. **There is no automatic reconnect or pool**: if the server drops the connection, calls fail with the database's error until the component is re-initialised. Put a supervisor or a health check (`probe()`) around it, or restart the host. Timeouts, TLS and similar options are the connection string's business (`connect_timeout`, `sslmode`, `ssl_ca`, `Encrypt=yes`, `ConnectionTimeout` …). Each statement runs in autocommit mode; for multi-statement transactions put the logic **inside a stored procedure** and call that.
+
+#### 7.4.2 SQL and parameter binding
+
+`sql` sources and `update` methods work exactly as for SQLite — `:name` placeholders, one statement per call — but the values never become part of the SQL text on the way to the server:
+
+| Driver | How a value reaches the server |
+|---|---|
+| PostgreSQL | **Server-side parameters** (`$1`, `$2` …, extended protocol, `PQexecParams`). The statement text and the values travel separately. |
+| ODBC | **Bound parameters** (`?`, `SQLBindParameter`): `BIGINT`, `DOUBLE`, `BIT`, `VARCHAR`/`LONGVARCHAR` and binary, `NULL` as `SQL_NULL_DATA`. |
+| MySQL / MariaDB | The client library's charset-aware escaping (`mysql_real_escape_string`, which also honours `NO_BACKSLASH_ESCAPES`), then quoted literals. This is the MySQL C API's recommended method for the text protocol; it is escaping, not server-side binding. |
+
+Result values: integers and floating-point columns become integers and doubles, booleans become booleans, `NULL` is null, binary columns are bytes. **`DECIMAL`/`NUMERIC`, dates, times and text columns arrive as text**, and the lossless typing rule applies ([§9.2](#92-lossless-typing)): `1200.50` stays the text `"1200.50"`, which is what you want for money. Format it with the formatting layer (`{{balance|cur:USD:group}}` → `$1,200.50`, [§8.6](#86-the-formatting-layer-valuespec)) rather than converting it to a double.
+
+Errors carry the server's message and SQLSTATE: `postgresql query failed: business rule violated: 42 [SQLSTATE P0001]`.
+
+#### 7.4.3 Stored procedures and functions
+
+A **procedure source** calls a routine and exposes a result set as rows; a **`call` method** runs a routine for its effect and returns its OUT values. Both are bound by the driver exactly like SQL parameters.
+
+```yaml
+sources:
+  - name: acct                         # rows from get_account(p_id)
+    type: procedure
+    backend: erp
+    procedure: billing.get_account
+    args: [ { name: p_id, param: id } ]
+  - name: adj                          # OUT parameter, no rows wanted
+    type: procedure
+    backend: erp
+    procedure: adjust_balance
+    result_set: 0
+    outputs_source: adj_out            # a one-row source with the OUT/INOUT values
+    args:
+      - { name: p_id,        param: id }
+      - { name: p_delta,     param: delta }
+      - { name: new_balance, dir: out, type: number }
+
+methods:
+  - name: touch                        # called only for its side effect
+    signature: "(integer, string) -> bool"
+    params: [ { name: id, type: integer }, { name: note, type: string } ]
+    call:
+      backend: erp
+      procedure: touch_note
+      args: [ { name: p_id, param: id }, { name: p_note, param: note } ]
+```
+
+How each database is called:
+
+| | PostgreSQL | MySQL / MariaDB | ODBC (SQL Server, Oracle, DB2 …) |
+|---|---|---|---|
+| Call text | `kind: function` (default): `SELECT * FROM fn($1, …)`; `kind: procedure`: `CALL proc($1, …)` | `CALL proc(…)`; `kind: function`: `SELECT fn(…) AS return_value` | `{call proc(?, …)}`, or `{? = call proc(?, …)}` with `return_value: true` |
+| IN | server parameter | escaped literal | `SQL_PARAM_INPUT` |
+| OUT | function: the OUT columns of the result row; procedure: the row `CALL` returns (OUT arguments are passed as `NULL`) | session variable `@_udb_n`, read back after the call | `SQL_PARAM_OUTPUT` buffer of the declared `type`/`size` |
+| INOUT | server parameter; value read from the returned row | session variable pre-set to the value | `SQL_PARAM_INPUT_OUTPUT` |
+| Result sets | one (function) / none (`CALL`) | **all** of them (`result_set: n` picks one) | **all** of them (`SQLMoreResults`) |
+| Return value | the function's result set is the value | — (use OUT or `kind: function`) | `return_value: true` |
+
+Behaviour to know:
+
+- **One call per method call.** A procedure source is executed each time a method that uses it runs — including methods that only use its `outputs_source`. A procedure with side effects therefore runs once per call; do not list the same procedure source twice in a method.
+- **OUT values are typed by your declaration** (`type: number` turns a `DECIMAL` OUT value into a double). Result-set columns follow the typing rule above.
+- A routine that raises an error (`RAISE EXCEPTION`, `SIGNAL SQLSTATE`, `THROW`) makes the call fail with the server's message and SQLSTATE; nothing partial is returned.
+- **Names are validated** (`schema.name`, no quotes) because the name is part of the call text. Quoted or case-sensitive identifiers and three-part names beyond `a.b.c` are not supported — create a synonym or wrapper instead.
+- `call` methods return `true` (or `{...}` JSON of the OUT values when there are any); procedure sources feed templates like any other source, including `{{source.column|spec}}` formatting.
+- Oracle: scalar IN/OUT arguments work through `{call pkg.proc(?, ?)}`. A procedure that returns a **REF CURSOR** needs the Oracle ODBC driver's own result-set syntax; the `sql` source passes your text to the driver unchanged, so you can use it there. SQL Server and Db2 procedures that `SELECT` return their result sets directly.
+
+#### 7.4.4 What has been verified
+
+| Path | Verified against |
+|---|---|
+| PostgreSQL native — bound parameters, functions, procedures with INOUT, OUT functions, raised errors | a real PostgreSQL 16 server |
+| MySQL/MariaDB native — escaping, procedures, OUT/INOUT, several result sets, `SIGNAL` errors, functions | a real MariaDB 10.11 server |
+| ODBC — bound parameters, result sets, procedure calls with OUT/INOUT/multiple result sets | PostgreSQL ODBC and MariaDB ODBC drivers against those servers |
+| Generated components — built with their own CMake, loaded, called against both servers | PostgreSQL and MariaDB |
+| **SQL Server, Oracle, Db2** | **Not tested.** They use the verified ODBC code path through the vendors' drivers, but no such server was available. `{? = call …}` (return value) is implemented to the ODBC specification but the one driver available for testing (psqlodbc) does not support it. Run the ODBC examples against your server before relying on it. |
 
 ### 7.5 mapdb
 
@@ -753,6 +917,7 @@ A template is plain text with `{{tags}}`. It is parsed when the component is gen
 | `{{source.count}}` | The number of rows. |
 | `{{#source}} … {{/source}}` | Repeat the enclosed text for every row of `source`. Loops may be nested (over different sources). |
 | `{{now}}` | Current UTC time, `YYYY-MM-DDTHH:MM:SSZ`, taken when the call renders. |
+| `{{name\|spec}}`, `{{source.column\|spec}}` | Any value tag followed by a **format spec** — `{{total\|cur:USD:group}}`, `{{disk\|bytes:1:iec}}`, `{{when\|date:%d/%m/%Y}}`. See [§8.6](#86-the-formatting-layer-valuespec). |
 
 Syntax: names are identifiers (`[A-Za-z_][A-Za-z0-9_]*`); spaces inside the braces are allowed (`{{ name }}`, `{{ #rows }}`); anything else between `{{` and `}}` (for example `{{a-b}}` or `{{ x y }}`) is a generation error. A lone `{{` with no closing `}}` is ordinary text. An unmatched or unclosed loop tag is an error.
 
@@ -810,6 +975,172 @@ There are no conditionals, no "last item" test (so comma-separated JSON must use
 The template is rendered once, left to right. **Inserted values are never re-scanned**, so data containing `{{secret.token}}` is printed literally and cannot reach other sources.
 
 ---
+
+### 8.6 The formatting layer: `{{value|spec}}`
+
+Any value tag can carry a **format spec** after a vertical bar. The spec turns a number, date or size into display text:
+
+```text
+{{total|cur:USD:group}}        →  $1,234,567.89
+{{ratio|pct:1}}                →  18.3%
+{{latency|measure:s}}          →  12.3 µs
+{{disk|bytes:1:iec}}           →  4.7 GiB
+{{when|datetime:%d %b %Y %H:%M}}  →  05 Mar 2025 15:07
+{{ledger.amount|cur:EUR:eu:suffix:group}}  →  1.234,50 €
+```
+
+It works on parameters, `{{source.column}}`, loop columns and `{{now}}`. A format cannot be applied to `{{source}}` as a whole (name the column instead) or to loop tags. Tokens after the head are separated by `:` and are case-insensitive; spaces around the spec are ignored. A spec cannot contain `{` or `}` (the template tag would end there); the first `|` in the tag starts the spec, so patterns may contain further `|`.
+
+**Setting formats once.** A transform's `formats:` map ([§5.6](#56-transforms)) supplies a default spec for a column or parameter wherever the template inserts it, including the columns of `{{source}}` in the text/csv/xml/html output formats.
+
+**What the result is.** A formatted value is **text**. In `json`/`yaml` output an unquoted `{{x|dec:2}}` therefore becomes a quoted string (`"12.50"`); put the tag inside quotes yourself when you want the text, or leave the number unformatted when you want a JSON number. Formatting happens *before* escaping, so the result is escaped for the output format like any other text.
+
+**Errors, not guesses.** A null formats as empty text. A value the spec cannot handle — text given to a numeric spec, a fraction given to `hex`, a boolean given to `cur`, an unparseable date — fails the call with `format 'cur:USD': 'abc' is not a number`. Numeric text is accepted (`"1200.50"` from a database or CSV formats as 1200.5; `"00123"` as 123); text that merely looks numeric with symbols (`"$5"`, `"1,200.00"`) is rejected.
+
+**Rounding is on decimal digits.** Doubles are rounded from their shortest decimal text, integers and numeric text exactly, so `1.005` with `dec:2` gives `1.01`, not the `1.00` binary floating point would give.
+
+#### Spec reference
+
+**Numbers**
+
+| Spec | Meaning | Example (input → output) |
+|---|---|---|
+| `plain` | the value as written (`:group` adds separators) | `0.1` → `0.1` |
+| `int[:nogroup]` | rounded to a whole number, grouped | `1234567` → `1,234,567`; `2.5` → `3` |
+| `dec[:P][:ROUND][:group][:LOCALE]` | fixed decimals, `P` places (default 2) | `1234567.891` with `dec:2:group` → `1,234,567.89` |
+| `pct[:P][:ROUND][:group][:LOCALE]` | ratio × 100 with `%` (default 1 place) | `0.1234` with `pct:1` → `12.3%` |
+| `hex[:W][:pad0][:0x][:upper]` | hexadecimal (whole numbers; negatives as 64-bit) | `255` with `hex:4:pad0:0x` → `0x00ff` |
+| `oct[:W][:0o]`, `bin[:W][:pad0][:0b]` | octal, binary | `5` with `bin:8:pad0` → `00000101` |
+
+**Rounding modes** (`ROUND`): `nearest` (default; half away from zero), `even` (banker's rounding), `up` (toward +∞), `down` (toward −∞), `trunc` (toward zero).
+
+| Input | `dec:2` | `dec:2:even` | `dec:0` | `dec:0:even` | `dec:1:up` | `dec:1:down` | `dec:1:trunc` |
+|---|---|---|---|---|---|---|---|
+| `1.005` | `1.01` | `1.00` | | | | | |
+| `2.5` | | | `3` | `2` | | | |
+| `-1.21` | | | | | `-1.2` | `-1.3` | `-1.2` |
+
+**Locales** (`LOCALE`): `us` (default) `1,234.5` · `eu` (`de`) `1.234,5` · `fr` `1 234,5` (no-break space) · `ch` `1’234.5` · `in` `12,34,567.5` (lakh/crore grouping).
+
+**Finance** — `cur:CODE[:P][:ROUND][:group][:acct][:code][:suffix][:sign][:LOCALE]`
+
+| Spec | Input | Output |
+|---|---|---|
+| `cur:USD:group` | `1234567.891` | `$1,234,567.89` |
+| `cur:EUR:eu:suffix:group` | `1234.5` | `1.234,50 €` |
+| `cur:USD:acct:group` | `-1234.5` | `($1,234.50)` |
+| `cur:USD:code:group` | `1234.5` | `USD 1,234.50` |
+| `cur:USD:code:suffix:group` | `1234.5` | `1,234.50 USD` |
+| `cur:JPY:group` | `1234.5` | `¥1,235` |
+| `cur:KWD` | `1.2345` | `KWD 1.235` |
+| `cur:INR:in:group` | `1234567.5` | `₹12,34,567.50` |
+| `cur:CHF:ch:group` | `1234.5` | `CHF 1’234.50` |
+| `cur:USD:sign` | `5` | `+$5.00` |
+| `cur:USD:even` | `2.665` | `$2.66` |
+| `cur:XYZ` | `5` | `XYZ 5.00` |
+
+The currency code defaults to `USD`. The number of decimals comes from the currency (0 for JPY, KRW, VND, CLP, ISK; 3 for KWD, BHD, OMR, JOD, TND; 8 for BTC; otherwise 2) unless you give `P`. Symbols are built in for USD $, EUR €, GBP £, JPY/CNY ¥, CAD C$, AUD A$, NZD NZ$, HKD HK$, SGD S$, MXN MX$, BRL R$, INR ₹, KRW ₩, RUB ₽, TRY ₺, ILS ₪, THB ฿, VND ₫, PHP ₱, UAH ₴, NGN ₦, BTC ₿ and a few text prefixes (CHF, kr, zł, Kč, Ft, R, RM, Rp …); any other code prints as `CODE 1,234.50`. Zero is never signed (`-0.001` formats as `$0.00`). `acct` writes negatives in parentheses.
+
+**Scientific and engineering**
+
+| Spec | Input | Output |
+|---|---|---|
+| `sci[:P][:upper]` (default 6 places) | `12345.678` with `sci:3` | `1.235e+04` |
+| `sci:2:upper` | `0.000123` | `1.23E-04` |
+| `eng[:P]` — exponent a multiple of 3 (default 3 places) | `12345.678` with `eng:3` | `12.346e+03` |
+| `eng:2` | `0.000012345` | `12.35e-06` |
+| `sig[:N]` — N significant digits (default 3) | `1234.5` with `sig:3` / `0.012345` with `sig:3` | `1.23e+03` / `0.0123` |
+
+Mantissas are produced from exact decimal digits, so `sci:0` of `9.5` is `1e+01` and `eng:1` of `999.96` is `1.0e+03` (the exponent carries).
+
+**Scientific measurements (SI)** — `measure:UNIT[:P][:ascii][:group]` (alias `si:`) scales the value to the best SI prefix, from yocto (10⁻²⁴) to yotta (10²⁴), and appends the prefix and your unit. `P` is the number of decimals; without it up to two are shown and trailing zeros are trimmed.
+
+| Spec | Input | Output |
+|---|---|---|
+| `measure:s` | `0.0000123` | `12.3 µs` |
+| `measure:Hz` | `2400000000` | `2.4 GHz` |
+| `measure:V` | `0.5` | `500 mV` |
+| `measure:Pa` | `101325` | `101.33 kPa` |
+| `measure:F` | `4.7e-12` | `4.7 pF` |
+| `measure:m:3` | `1234` | `1.234 km` |
+| `measure:m` | `999.999` | `1 km` (rounding carries into the next prefix) |
+| `measure:s:ascii` | `0.0000015` | `1.5 us` |
+
+Give the **base unit** (`g`, not `kg`; `m`, not `km`). Units that are not SI-prefixable (`min`, `°C`) will still get a prefix — use `dec` and add the unit in the template instead.
+
+**Computer sizes** — `bytes[:P][:si|iec|jedec][:UNIT]` (alias `size:`), `bits` and `bitrate` for bits and bits per second.
+
+| Mode | Powers | Labels |
+|---|---|---|
+| `si` (default) | 1000 | B, kB, MB, GB, TB, PB, EB |
+| `iec` | 1024 | B, KiB, MiB, GiB, TiB, PiB, EiB |
+| `jedec` | 1024 | B, KB, MB, GB, TB, PB, EB (the traditional Windows-style display) |
+
+| Spec | Input | Output |
+|---|---|---|
+| `bytes` | `512` / `1536` / `1500000` | `512 B` / `1.5 kB` / `1.5 MB` |
+| `bytes:2` | `1234567890` | `1.23 GB` |
+| `bytes:1:iec` | `1536` | `1.5 KiB` |
+| `bytes:jedec` | `1048576` | `1.0 MB` |
+| `bytes:1:GB` (force a unit: `B K KB M MB G GB T TB P PB E EB`, or `KiB MiB …`) | `1500000000` | `1.5 GB` |
+| `bytes:0:MB` | `1500000` | `2 MB` |
+| `bytes:1:K` | `1536` | `1.5 kB` (single letters follow the mode; add `jedec` for 1024) |
+| `bytes` | `999999` | `1.0 MB` (carries) |
+| `bitrate:1` | `2500000` | `2.5 Mbit/s` |
+| `bits` | `1500` | `1.5 kbit` |
+
+Byte counts below one unit print without decimals (`512 B`). A forced unit with an `i` in its name (`MiB`) implies `iec`.
+
+**Dates and times** — `date`, `time`, `datetime` format in **UTC**; `localdate`, `localtime`, `localdatetime` use the host's time zone. Each takes an optional strftime-style pattern after the colon (the whole remainder, colons included): `date` = `%Y-%m-%d`, `time` = `%H:%M:%S`, `datetime` = `%Y-%m-%d %H:%M:%S`.
+
+Accepted inputs: ISO-8601 (`2025-03-05`, `2025-03-05T15:07:00Z`, with offsets such as `+02:00`; fractional seconds are ignored; a date alone means midnight UTC), RFC 822 (`Tue, 10 Jun 2003 04:00:00 GMT`), and epoch seconds (a number or numeric text). Anything else is an error.
+
+| Spec | Input | Output |
+|---|---|---|
+| `date` | `2025-06-10T04:00:00+02:00` | `2025-06-10` |
+| `datetime` | same | `2025-06-10 02:00:00` |
+| `date:%d/%m/%Y` | `2025-03-05` | `05/03/2025` |
+| `date:%A, %B %e, %Y` | `2025-03-05` | `Wednesday, March  5, 2025` |
+| `datetime:%I:%M %p` | `2025-03-05T15:07:00Z` | `03:07 PM` |
+| `datetime:%F %T %Z` | `1700000000` | `2023-11-14 22:13:20 UTC` |
+| `localdatetime:%Y-%m-%d %H:%M %Z` (TZ=America/New_York) | `2025-07-04T12:00:00Z` | `2025-07-04 08:00 EDT` |
+
+Pattern codes: `%Y %y %C` year · `%m %b %h %B` month · `%d %e` day · `%j` day of year · `%a %A %u %w` weekday · `%H %I %M %S %p` time · `%F` (`%Y-%m-%d`) `%T` (`%H:%M:%S`) `%R` (`%H:%M`) `%D` (`%m/%d/%y`) · `%z` offset `+0200` · `%Z` zone name · `%s` epoch seconds · `%n %t %%`. Month and day names are English. An unknown code is copied through unchanged.
+
+**Durations** — `dur[:days|short|long|clock|iso]`, input in seconds (rounded to a whole second).
+
+| Spec | Input | Output |
+|---|---|---|
+| `dur` (hours as the largest unit) | `3661` / `90061` | `1h 1m 1s` / `25h 1m 1s` |
+| `dur:days` | `90061` | `1d 1h 1m 1s` |
+| `dur:short` (zero parts omitted) | `3600` | `1h` |
+| `dur:long` | `90120` | `1 day 1 hour 2 minutes` |
+| `dur:clock` | `3661` | `01:01:01` |
+| `dur:iso` | `3661` | `PT1H1M1S` |
+
+**Text and pictures** — `text:W[:left|right|center][:ellipsis]` pads or cuts to width `W` (counted in characters, UTF-8 aware): `text:6:right` of `ab` → `    ab`; `text:5:ellipsis` of `abcdefgh` → `ab...`. `img[:TEMPLATE]` wraps the value in markup, `%s` standing for it: `img` → `<img src='a.png'/>`.
+
+**A complete example** (`examples/15_formatting.yaml`, called with revenue 1234567.891, margin 0.1834, mass 0.00275, clock 2.4e9, disk 5e9, Avogadro 6.02214076e23, uptime 90061 and a timestamp):
+
+```text
+Revenue:    $1,234,567.89
+Margin:     18.3%
+Mass:       2.75 mg
+Clock:      2.40 GHz
+Disk:       5.0 GB (4.7 GiB), 5 GB
+Avogadro:   6.022e+23  eng 602.21e+21
+Uptime:     1d 1h 1m 1s
+Generated:  Wednesday 05 March 2025, 15:07 UTC
+```
+
+The same example's `ledger` method, whose transform only declares `formats:` and writes `{{ledger}}`, returns:
+
+```csv
+account,amount,date,qty
+Software licences,"($1,234.50)",15/01/2025,3
+Consulting,"$98,000.00",01/02/2025,1
+Hardware,($0.01),31/03/2025,"1,200"
+```
 
 ## 9. Typing and value rules
 
@@ -873,7 +1204,7 @@ For a component named `orders`, the generator writes into the output folder:
 | `describe.json` | Machine-readable description of the component (below). |
 | `CMakeLists.txt` | Builds the library; finds cppux and SQLite; installs the library and `describe.json`. |
 | `build.sh` / `build.bat` | Configure-and-build script for the chosen compiler (`.bat` only for `msvc`). |
-| bundled headers | The `.hpp` files the component needs, copied from `src/`: always `gencontainer.hpp`; plus `entity_editor.hpp` (when a file source or any `universal_db` backend is used — `universal_db.hpp` includes it), `universal_db.hpp`, `web_table_system.hpp` (as `webtable_system.hpp`), `mapdb_store.hpp`. |
+| bundled headers | The `.hpp` files the component needs, copied from `src/`: always `gencontainer.hpp` and `value_format.hpp`; plus `value_format.hpp` (the formatting layer), `entity_editor.hpp` (when a file source or any `universal_db` backend is used — `universal_db.hpp` includes it), `universal_db.hpp` and `udb_enterprise.hpp` (its enterprise drivers), `web_table_system.hpp` (as `webtable_system.hpp`), `mapdb_store.hpp`. |
 
 **Do not edit the generated files.** They are overwritten on every generation, and the header says so. Change the definition and regenerate.
 
@@ -1018,17 +1349,28 @@ add_library(orders SHARED orders.cpp orders_abi.cpp)
 target_include_directories(orders PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(orders PRIVATE cppux::cppux)
 
-find_package(SQLite3 REQUIRED)          # REQUIRED only if a backend uses the sqlite driver
-if(SQLite3_FOUND)
-  target_include_directories(orders PRIVATE ${SQLite3_INCLUDE_DIRS})
-  target_link_libraries(orders PRIVATE ${SQLite3_LIBRARIES})
-endif()
+# --- database client libraries (only the ones this component's backends use) ---
+find_package(SQLite3 REQUIRED)                 # orders uses a sqlite backend
+target_include_directories(orders PRIVATE ${SQLite3_INCLUDE_DIRS})
+target_link_libraries(orders PRIVATE ${SQLite3_LIBRARIES})
+target_compile_definitions(orders PRIVATE UDB_NO_POSTGRES)
+target_compile_definitions(orders PRIVATE UDB_NO_MYSQL)
+target_compile_definitions(orders PRIVATE UDB_NO_ODBC)
 
 install(TARGETS orders LIBRARY DESTINATION lib/cppux ARCHIVE DESTINATION lib/cppux RUNTIME DESTINATION bin)
 install(FILES describe.json DESTINATION lib/cppux)
 ```
 
-Why SQLite is linked even for non-SQLite components: `universal_db.hpp` compiles its SQLite driver whenever `sqlite3.h` is visible, and the driver factory references it. If SQLite is installed the component links it (harmless); if it is not, the header compiles that driver out and the `sqlite` driver reports `driver not available`.
+**Database client libraries.** `universal_db.hpp` compiles each driver in only when its client header is visible *and* the `UDB_NO_<DRIVER>` macro is not defined. The generated CMake decides per backend family:
+
+| Backend driver | CMake | If unused |
+|---|---|---|
+| `sqlite` | `find_package(SQLite3 REQUIRED)` + link | `UDB_NO_SQLITE` |
+| `postgresql` | `find_package(PostgreSQL REQUIRED)`, links `PostgreSQL::PostgreSQL` | `UDB_NO_POSTGRES` |
+| `mysql` / `mariadb` | `find_path(... mysql.h PATH_SUFFIXES mariadb mysql REQUIRED)` + `find_library(... mariadb mysqlclient REQUIRED)` | `UDB_NO_MYSQL` |
+| `odbc`, `sqlserver`, `oracle`, `db2` | `find_package(ODBC REQUIRED)`, links `ODBC::ODBC` | `UDB_NO_ODBC` |
+
+So a PostgreSQL component links only libpq and needs no SQLite, MySQL or ODBC on the build machine. If you compile a component by hand rather than through the generated CMake, pass the same `-DUDB_NO_…` flags (and link the libraries you kept), otherwise every driver whose headers are installed is compiled in and must be linked.
 
 `build.sh` (non-MSVC):
 
@@ -1102,9 +1444,11 @@ Bump `metadata.version`, regenerate, rebuild, replace the library. The host sees
 | Half-written files | Writes go to a temporary file and are renamed into place. |
 | Crashes crossing the ABI | Every call is wrapped in `try/catch`; failures are values. |
 
-### 12.2 SQL
+### 12.2 SQL and stored procedures
 
-Treat every `:parameter` as hostile input — the design already does. Things the generator deliberately will not do: concatenate a parameter into an identifier (table or column name), place a parameter inside a longer string literal, or run several statements. If you need a dynamic table name, create one method per table.
+Treat every `:parameter` as hostile input — the design already does. On PostgreSQL and ODBC values are bound by the server API and never become SQL text; on MySQL/MariaDB they pass through the client library's charset-aware escaping. Procedure names are checked against a strict `schema.name` pattern before they enter the call text, and procedure arguments are bound like any other parameter. Things the generator deliberately will not do: concatenate a parameter into an identifier (table or column name), place a parameter inside a longer string literal, or run several statements. If you need a dynamic table name, create one method per table.
+
+For enterprise databases, also: give the component's database account **only the rights it needs** (`SELECT` on the tables it reads, `EXECUTE` on the listed procedures, nothing else); enable TLS in the connection string (`sslmode=require`, `ssl_ca=…`, `Encrypt=yes`); keep credentials in the environment (`${PGPASSWORD}`); and remember that the component holds **one long-lived connection** with no automatic reconnect ([§7.4.1](#741-connection-strings)).
 
 ### 12.3 Paths and the filesystem
 
@@ -1184,6 +1528,20 @@ All are printed as `Error: <message>` with exit status 1 and write nothing.
 | `…source '<s>' requires param '<p>'` | `required_params` not met. | Add the parameter. |
 | `…source '<s>': add a method param named '<x>' to supply it` | `abi` source without its parameter. | Add it. |
 | `file_output: no method using its transform has all the params its path needs` | Nothing could trigger the write. | Give a method the transform **and** every path parameter. |
+| `…: bad format in '{{a|bogus}}': unknown format 'bogus'` | An unknown head or option in a format spec. | See the spec reference, [§8.6](#86-the-formatting-layer-valuespec). |
+| `…: a format cannot be applied to all rows of '<s>'…` | `{{rows|spec}}` on a row source. | Format a column: `{{rows.col|spec}}`, or use `formats:`. |
+| `…: a loop tag cannot have a format` | `{{#rows|spec}}`. | Put the spec on the value tags inside the loop. |
+| `transform '<t>' formats: key '<k>' must be a column, parameter or source.column name` | Invalid key in `formats:`. | Use `col` or `source.col`. |
+| `transform '<t>' formats['<k>']: bad format '<spec>': …` | Invalid default spec. | Fix the spec. |
+| `source '<s>': stored procedures need an enterprise database backend (…), not 'sqlite'` | Procedure source/call on sqlite, memory, file or mapdb. | Use a postgresql, mysql/mariadb or ODBC backend. |
+| `source '<s>': procedure '<p>' must be a plain name or schema.name …` | Quotes, spaces, `;` or other characters in the name. | Use letters, digits, `_`, `$` and dots only. |
+| `source '<s>': kind must be one of ['function', 'procedure']` | Unknown `kind`. | Use one of them. |
+| `source '<s>': 'kind' does not apply to <odbc driver>` | `kind:` on an ODBC backend. | Remove it. |
+| `source '<s>': return_value is available through ODBC … only` | `return_value` on PostgreSQL or MySQL. | Use an OUT parameter or `kind: function`. |
+| `source '<s>' arg '<a>' dir must be one of ['in', 'inout', 'out']` | Bad `dir`. | Fix it. |
+| `method '<m>' source '<s>': arg '<a>' needs a method param named '<a>' …` | An `in` argument with no parameter, literal or env value. | Add the method param, set `param:`, or use `source: literal/env`. |
+| `source '<s>': outputs_source '<n>' collides with another source` | Name already used. | Choose a unique name. |
+| `method '<m>': call cannot be combined with async, sources, transform or update` | Mixed method kinds. | Use a separate method. |
 | `bundled header X not found next to gen_data_component.py` | `src/` files separated. | Keep them together. |
 | `cannot build a <t> target on a <h> host` | `--build` on a different OS. | Build on the target OS. |
 
@@ -1193,7 +1551,6 @@ Printed to standard error; exit status unaffected.
 
 | Warning | Meaning |
 |---|---|
-| `backend '<b>': the bundled <driver> driver is a placeholder…` | mysql/postgresql/oracle will not work. |
 | `backend '<b>': credentials_env values are never written into the source…` | The key is ignored. |
 | `source '<s>': sync '<mode>' is not implemented…` | WebTable sync is inert. |
 | `the memory section has no effect until gc::container is implemented` | `memory:` is accepted but unused. |
@@ -1221,6 +1578,13 @@ Returned as `{ok:false, err:"…"}` (or the async callback's error argument).
 | `sql: <what> (the memory/file drivers support only …)` | Unsupported SQL reached a memory/file driver at run time. |
 | `cannot write <path>` | `file_output` or a file-backend write failed (missing directory, permissions). |
 | `<method>: no sources, transform or update configured` | The method does nothing. |
+| `format '<spec>': '<text>' is not a number` / `…is not a date or time` / `…a whole number is required, got a fraction` / `…a boolean is not a number` | A value the format spec cannot handle ([§8.6](#86-the-formatting-layer-valuespec)). |
+| `driver not available: postgresql (built without libpq)` (and the MySQL / ODBC equivalents) | The component was built without that client library; rebuild with it installed ([§11.1](#111-the-generated-build)). |
+| `postgresql connect failed: …` / `mysql connect failed: …` / `<odbc name> connect failed: …` | The server is unreachable or rejected the credentials; the message is the client library's, so it includes the reason. |
+| `postgresql query failed: <message> [SQLSTATE xxxxx]` / `mysql query failed: …` / `odbc execute failed: …` | The server rejected a statement or a routine raised an error. |
+| `procedure <name> returned N result set(s); result_set M was requested` | `result_set:` does not match what the procedure returns. |
+| `invalid procedure name: <name>` | A procedure name failed the identifier check (only reachable by calling the driver directly; the generator rejects it first). |
+| `postgresql: a return value is the function's result set…` / `mysql: stored procedures have no return value …` | `return_value` used where the database has no such concept. |
 | `stod` | A `-> number` method rendered non-numeric text. |
 
 ### 13.4 Troubleshooting build and integration problems
@@ -1233,7 +1597,15 @@ Returned as `{ok:false, err:"…"}` (or the async callback's error argument).
 | `error: 'as_string' is not a member of 'cppux'` | Accessor names differ in your SDK. | Edit `TYPES` in `gen_data_component.py`. |
 | `undefined reference to sqlite3_…` | SQLite found at compile time but not linked. | Install `libsqlite3-dev`; re-run CMake. |
 | `sqlite3.h: No such file` while `driver: sqlite` is used | Development headers missing. | Install them (`find_package(SQLite3 REQUIRED)` will also stop CMake). |
+| `fatal error: libpq-fe.h` / `mysql.h` / `sql.h: No such file` when the component uses that backend | Client development files missing. | Install `libpq-dev`, `libmariadb-dev` (or `libmysqlclient-dev`), `unixodbc-dev`. |
+| `undefined reference to PQ…` / `mysql_…` / `SQL…` | A driver was compiled in but not linked (hand-built component). | Use the generated CMake, or add `-DUDB_NO_POSTGRES -DUDB_NO_MYSQL -DUDB_NO_ODBC` for the drivers you do not use and link the rest. |
+| ODBC: `Data source name not found and no default driver specified` | The vendor driver is not installed or its name in `Driver={…}` is wrong. | Check `odbcinst -q -d` for the exact driver name. |
+| A procedure call works in a SQL client but fails here | Quoted/odd procedure name, OUT parameters not declared, or `kind` wrong for PostgreSQL. | Declare every OUT/INOUT argument with `dir`/`type`; use `kind: procedure` for `CREATE PROCEDURE`, `function` for `CREATE FUNCTION`. |
 | Every call returns the same `err` | `on_init` failed. | Read the message; fix the environment; restart. |
+| Calls to a database worked, then all fail with a connection error | The server closed the idle connection (no automatic reconnect). | Restart/re-initialise the component; set keep-alive options in the connection string. |
+| A format spec fails with `… is not a number` for `1,200.00` | The value contains separators or symbols. | Store plain numbers in the source (`1200.00`); the formatting layer adds the separators. |
+| JSON output shows `"12.50"` (quoted) for `{{x|dec:2}}` | Formatted values are text. | Drop the format for a JSON number, or accept the string. |
+| Compile error `expected identifier before 'int'` near `BOOL`/`NUM` in an SDK header | ODBC headers define macros such as `BOOL`; an SDK header uses the same names. | Rename in the SDK, or include the SDK header before `universal_db.hpp`. |
 | `cannot open data/x.csv` although the file exists | Relative path vs. working directory. | Use an absolute path or a `${VAR}`. |
 | JSON output has `123` where you wanted `"123"` | A text value that looks canonical was typed as a number ([§9.2](#92-lossless-typing)). | Quote the tag in the template: `"{{id}}"`. |
 | Column missing from output | Column names are case-sensitive and may be flattened (`owner_name`). | Dump the source with `{{source}}` to see real names. |
@@ -1253,7 +1625,10 @@ These are the current limits, stated plainly so you can plan around them.
 | cppux SDK | `value.hpp`/`plugin_sdk.h` are not published in `gen_desktop`; value accessor names are unverified; `component.hpp` needs a patch. | Use the runtime distribution; apply the patch; adjust `TYPES` if names differ. |
 | `gc::container` | `gencontainer.hpp` is declarations only; generated code uses just its value helpers. | None needed; `memory:` settings have no effect. |
 | mapdb | Opened but no generated reads/writes. | Add code to the generated class, or use SQLite. |
-| Server databases | mysql/postgresql/oracle are placeholders. | Use SQLite or export to files. |
+| Enterprise databases | One long-lived connection per backend; no reconnect, pooling or transaction control; autocommit only. MySQL uses client-side escaping rather than server-side binding. | Restart on connection loss; put multi-statement transactions inside a stored procedure. |
+| SQL Server / Oracle / Db2 | Reached through ODBC and **not tested against real servers**; `{? = call …}` return values unverified (psqlodbc does not support them); Oracle REF CURSOR results need the vendor driver's own syntax. | Run the ODBC example against your server; use OUT parameters instead of return codes where possible. |
+| Procedures | Names are plain `schema.name`; DECIMAL/date results arrive as text; a procedure source runs once per method call; PostgreSQL `CALL` returns no result sets. | Wrap awkward routines; format with the formatting layer; use `kind: function` for PostgreSQL result sets. |
+| Formatting | Output is text (quoted in JSON); no conditionals; month/day names are English; locale list is fixed; unit prefixes apply to any unit you name. | Format in the template or the caller when you need more. |
 | WebTable `sync` | Accepted, not implemented; WebTable is read-only in components. | Use a file backend with another format for writes. |
 | HTTP | No network fetching. | Fetch with the host or a scheduled job; point a file source at the result. |
 | Templates | No conditionals, no "last item" test, no filters. | Filter/order in SQL; use `{{source}}` for JSON arrays. |
@@ -1418,7 +1793,92 @@ WebTable is the format to choose when people edit the file by hand: it has typed
 
 `lookup("X-42")` delivers `X-42 is served from EU` through the callback. Use `async: true` when the host schedules your component like other asynchronous plugins; the generated code completes the callback before returning.
 
-### 15.12 Patterns and anti-patterns
+### 15.12 A formatted finance report (`15_formatting`)
+
+**Goal.** Turn a plain ledger CSV into a statement a finance team can read, without touching the data.
+
+The transform declares **only the formats** and writes `{{ledger}}`:
+
+```yaml
+transforms:
+  - name: ledger_csv
+    output_format: csv
+    formats: { date: "date:%d/%m/%Y", amount: "cur:USD:acct:group", qty: "int" }
+    template: "{{ledger}}"
+```
+
+Input (`data/ledger.csv`): `2025-01-15,Software licences,-1234.5,3` … `2025-03-31,Hardware,-0.005,1200`. Result:
+
+```csv
+account,amount,date,qty
+Software licences,"($1,234.50)",15/01/2025,3
+Consulting,"$98,000.00",01/02/2025,1
+Hardware,($0.01),31/03/2025,"1,200"
+```
+
+Negative amounts are in parentheses, thousands are grouped, dates are re-written, and `-0.005` rounds away from zero to `($0.01)`. Add `:even` to the spec for banker's rounding, `eu` for European separators, or `cur:EUR:suffix` for `1.234,50 €` style.
+
+### 15.13 An operations summary with units (`15_formatting`, `summary` method)
+
+**Goal.** Show machine measurements in human units.
+
+```text
+Mass:       2.75 mg          ← {{mass|measure:g}}           0.00275 g
+Clock:      2.40 GHz         ← {{hz|measure:Hz:2}}          2400000000
+Disk:       5.0 GB (4.7 GiB) ← {{disk|bytes:1}} / {{disk|bytes:1:iec}}
+Avogadro:   6.022e+23        ← {{avogadro|sci:3}}           eng: 602.21e+21
+Uptime:     1d 1h 1m 1s      ← {{uptime|dur:days}}          90061 s
+```
+
+Choose `si` (1000) or `iec`/`jedec` (1024) deliberately for sizes: storage vendors quote decimal gigabytes, operating systems often show binary ones.
+
+### 15.14 A PostgreSQL service with functions and procedures (`16_enterprise_postgres`)
+
+**Goal.** Expose an ERP's accounts without writing a driver: a bound query, a set-returning function, a procedure with an INOUT parameter and a function with an OUT parameter.
+
+```text
+find("Ann")                                  → [{"balance":"1200.50","id":1,"owner":"Ann"}]
+find("O'Neil; DROP TABLE accounts;--")        → [{"balance":"0.00","id":3,"owner":"O'Neil; DROP TABLE accounts;--"}]   (an ordinary name; the table is intact)
+find("nobody")                               → []
+rich_accounts(50)                            → 1:Ann:$1,200.50 2:Bob:$75.00          ← list_accounts(50), balances formatted as money
+adjust(1, -200.5)                            → {"new_balance":1000}                  ← CALL adjust_balance(1, -200.5, INOUT new_balance)
+add(2, 3)                                    → {"total":5}                           ← SELECT * FROM add_numbers(2, 3)  (OUT total)
+```
+
+The connection string comes from the environment (`uri: "${UDB_TEST_PG}"` in the example; in production `host=… dbname=… user=… password=${PGPASSWORD} sslmode=require`). `balance` is a `numeric`, so it arrives as exact text and `cur:USD:group` formats it without a floating-point round trip.
+
+### 15.15 MariaDB/MySQL procedures with OUT values and several result sets (`17_enterprise_mariadb`)
+
+```text
+acct_owner(1)           → Ann 1200.5                  ← get_account(IN p_id); {{acct.balance|dec:1}}
+second_set()            → x/2                         ← two_sets() returns two result sets; result_set: 2
+adjust_report(1, 75)    → 1.275,50 €                  ← adjust_balance(IN, IN, OUT new_balance); {{adj_out.new_balance|cur:EUR:eu:suffix:group}}
+touch(2, "it's \ ok")   → true                        ← a procedure called only for its side effect (quotes and backslashes arrive intact)
+```
+
+`outputs_source: adj_out` is what makes the OUT value available as a source: the method lists `adj_out`, and the generator runs `adjust_balance` once to fill it. `result_set: 0` says no rows are wanted from the call.
+
+### 15.16 SQL Server and Oracle through ODBC (`18_enterprise_odbc`)
+
+```yaml
+backends:
+  - { name: mssql, driver: sqlserver, uri: "Driver={ODBC Driver 18 for SQL Server};Server=${MSSQL_HOST};Database=erp;UID=${MSSQL_USER};PWD=${MSSQL_PASSWORD};Encrypt=yes" }
+  - { name: ora,   driver: oracle,    uri: "Driver={Oracle 19 ODBC driver};DBQ=//${ORA_HOST}:1521/ERP;UID=${ORA_USER};PWD=${ORA_PASSWORD}" }
+sources:
+  - name: invoice                       # {? = call dbo.usp_get_invoice(?, ?)}
+    type: procedure
+    backend: mssql
+    procedure: dbo.usp_get_invoice
+    return_value: true                  # the procedure's RETURN code
+    outputs_source: invoice_status      # columns: return_value, status
+    args:
+      - { name: invoice_id, param: id }
+      - { name: status, dir: out, type: string, size: 32 }
+```
+
+The definition generates and compiles (it is part of the test suite), and the ODBC calling code is exercised against two real ODBC drivers — but **no SQL Server or Oracle server was available**, so test this example against yours first ([§7.4.4](#744-what-has-been-verified)). The ODBC driver's exact name in `Driver={…}` must match `odbcinst -q -d` on the host.
+
+### 15.17 Patterns and anti-patterns
 
 | Do | Don't |
 |---|---|
@@ -1439,6 +1899,7 @@ WebTable is the format to choose when people edit the file by hand: it has typed
 ```bash
 bash tests/run_all.sh                    # everything
 python3 tests/test_gen.py --shard 0/3    # a third of the generator suite (also 1/3, 2/3)
+UDB_ENTERPRISE=1 bash tests/run_all.sh   # also the live PostgreSQL / MariaDB suites
 python3 tests/test_examples.py 05 14     # only examples whose name starts with 05 or 14
 python3 tests/test_examples.py --show    # also print every call and its output
 ```
@@ -1448,8 +1909,13 @@ python3 tests/test_examples.py --show    # also print every call and its output
 | `test_ee.cpp` (164) | Each parser and writer: well-formed, malformed and edge inputs; round trips; type rules; depth limits; a 12,000-case mutation fuzz (no crashes, no hangs). Built with ASan + UBSan. |
 | `test_udb.cpp` (92) | Every file driver reads, writes, updates and deletes; CSV order and quoting preserved; reading never rewrites; the former data-loss cases; the SQL subset; SQLite errors and blobs. |
 | `test_wt.cpp` (28) | WebTable loading, lossless save, separators, quoting, multi-line values, fuzzy matching, every error. |
-| `test_gen.py` (86) | The generator end to end: it generates components, compiles them, **calls the exported ABI** and compares results — all file formats, source types, escaping, SQL, file output, async, plus 19 definitions that must be rejected with a clean message. |
-| `test_examples.py` (57) | Every file in `examples/` is generated, compiled and (where it has calls) executed; outputs, written files and the CSV write-back are asserted. |
+| `test_vf.cpp` (286) | The formatting layer: every spec family with hand-computed expected outputs (rounding modes, locales, currencies, SI prefixes, byte units, calendar arithmetic, time zones, durations, errors) and the shared valid/invalid spec table. |
+| `test_gen.py` (184) | The generator end to end: it generates components, compiles them, **calls the exported ABI** and compares results; format-spec validator parity with the C++ parser; 33 definitions that must be rejected with a clean message. |
+| `test_examples.py` (67) | Every file in `examples/` is generated, compiled and (where it has calls) executed; outputs, written files and the CSV write-back are asserted. |
+| `enterprise/run.sh` → `test_enterprise.cpp` (83) | **Live servers.** The PostgreSQL, MySQL/MariaDB and ODBC drivers against real PostgreSQL 16 and MariaDB 10.11: bound parameters, injection attempts, NULLs, Unicode, functions, procedures with OUT/INOUT, several result sets, raised errors, unreachable servers. Run under ASan/UBSan. |
+| `enterprise/component.sh` → `test_component.py` (9) | Generated enterprise components are **built with their own CMake**, loaded with `dlopen` and called against the live servers. |
+
+The first six run anywhere with g++, Python and SQLite. The two enterprise suites start PostgreSQL and MariaDB themselves (`tests/enterprise/servers.sh`) and need `postgresql`, `mariadb-server`, `libpq-dev`, `libmariadb-dev`, `unixodbc-dev`, `odbc-postgresql` and `odbc-mariadb`; run everything with `UDB_ENTERPRISE=1 bash tests/run_all.sh` or each with `bash tests/enterprise/run.sh` / `component.sh`.
 
 The generator and example suites need the cppux SDK headers; they use the stand-in in `tests/sdk_standin/` unless you set `SDK=<dir containing cppux/>`.
 
@@ -1530,9 +1996,17 @@ class IDatabaseDriver {   // implemented by MemoryDriver, FileDriver, SqliteDriv
   std::unique_ptr<RecordStream> query(const std::string& sql);
   std::unique_ptr<RecordStream> scan_table(const std::string& table);
   std::vector<std::string> list_tables();
+  // bound parameters: parts[0] v[0] parts[1] ... parts[n]; enterprise drivers bind (PostgreSQL $n, ODBC ?) or escape (MySQL)
+  std::unique_ptr<RecordStream> query_bound(const std::vector<std::string>& parts, const std::vector<Value>& values);
+  ProcResult call_procedure(const std::string& name, std::vector<ProcArg>& args, const ProcOptions&);   // enterprise drivers only
 };
+struct ProcArg     { enum Dir { In, Out, InOut } dir; std::string name; Value value; std::string type /*string|integer|number|boolean*/; int size; };
+struct ProcOptions { std::string kind /*function|procedure|""*/; bool want_return; };
+struct ProcResult  { std::vector<std::vector<Row>> sets; Row outputs /* OUT/INOUT values and "return_value" */; };
+std::string sql_quote(const Value&, bool backslash);   // literal text for a value
 
-std::unique_ptr<IDatabaseDriver> make_driver(const std::string& type);   // memory sqlite csv tsv json jsonl xml yaml ini rss atom mysql postgresql oracle
+std::unique_ptr<IDatabaseDriver> make_driver(const std::string& type);   // memory sqlite csv tsv json jsonl xml yaml ini rss atom
+                                                                          // postgresql|postgres|pgsql  mysql|mariadb  odbc|sqlserver|mssql|oracle|db2
 
 class UniversalDatabase {
   UniversalDatabase(const std::string& driver, const std::string& connection);   // connects immediately
@@ -1564,6 +2038,30 @@ struct Record { std::vector<Field*> fields; Field* get(const std::string& name);
 struct Field  { std::string name, textValue; /* TextField IntegerField UnsignedField DecimalField DateField TimeField PictureField */ };
 class TableManager { void add(Table*); Table* get(const std::string& name); };
 ```
+
+### A.4 `value_format.hpp` (`namespace vf`)
+
+```cpp
+using Value = std::variant<std::monostate, bool, long long, double, std::string>;
+struct format_error : std::runtime_error {};
+
+Spec        parse(const std::string& spec);                 // throws format_error on an invalid spec
+std::string apply(const Spec&, const Value&);               // throws format_error if the value cannot be formatted
+std::string format(const std::string& spec, const Value&);  // parse + apply
+
+// exact-decimal helpers used by the engine (usable on their own)
+struct Decimal { bool neg; std::string ip, fp; };
+bool    parse_decimal(const std::string&, Decimal&);        // exact: "-00012.50e2" -> -1250
+Decimal from_double(double);                                // shortest round-trip digits
+void    round_to(Decimal&, int places, Round);              // Nearest | Even | Up | Down | Trunc
+long long days_from_civil(long long y, unsigned m, unsigned d);   // calendar arithmetic, no time-zone database needed (UTC)
+```
+
+The generator copies this header into every component; `{{value|spec}}` compiles to `vf::parse` (once, as a function-local static) and `vf::apply`.
+
+### A.5 `udb_enterprise.hpp`
+
+Included by `universal_db.hpp`; defines `PostgresDriver` (libpq), `MySqlDriver` (MySQL/MariaDB C client) and `OdbcDriver` (ODBC 3), each compiled in only when its client header is found. Not for direct inclusion. Compile a driver out with `-DUDB_NO_POSTGRES`, `-DUDB_NO_MYSQL`, `-DUDB_NO_ODBC` (and `-DUDB_NO_SQLITE` for SQLite).
 
 ---
 
@@ -1616,9 +2114,10 @@ build:
   dependencies: [ ZLIB ]
 
 backends:
-  - { name: db,    driver: sqlite, uri: "${APP_DB}" }
-  - { name: notes, driver: yaml,   uri: "${APP_DATA}/notes.yaml" }
-  - { name: kv,    driver: mapdb,  uri: "${APP_DATA}/kv" }
+  - { name: db,    driver: sqlite,     uri: "${APP_DB}" }
+  - { name: notes, driver: yaml,       uri: "${APP_DATA}/notes.yaml" }
+  - { name: kv,    driver: mapdb,      uri: "${APP_DATA}/kv" }
+  - { name: erp,   driver: postgresql, uri: "host=${PGHOST} dbname=erp user=${PGUSER} password=${PGPASSWORD} sslmode=require" }
 
 sources:
   - name: orders
@@ -1627,6 +2126,17 @@ sources:
     sql: "SELECT * FROM orders WHERE region = :region AND year = :year"
     params:
       - { name: year, source: env, var: REPORT_YEAR }
+  - name: rates                       # a stored function on the enterprise backend
+    type: procedure
+    backend: erp
+    procedure: finance.get_rates
+    kind: function
+    result_set: 1
+    outputs_source: rates_meta        # one-row source with the OUT/INOUT values
+    args:
+      - { name: base, param: region }
+      - { name: as_of, source: env, var: REPORT_DATE }
+      - { name: version, dir: inout, type: integer, source: literal, value: 0 }
   - { name: feed,  type: file, format: feed, path_template: "{feed_path}", required_params: [ feed_path ] }
   - { name: api,   type: file, format: json, path_template: "{api_path}", record: data.items }
   - { name: site,  type: literal, value: "Acme" }
@@ -1637,7 +2147,8 @@ transforms:
   - name: report
     inputs: [ orders, site ]
     output_format: json
-    template: '{"site": "{{site}}", "stage": "{{stage}}", "limit": {{limit}}, "orders": {{orders}}, "at": "{{now}}"}'
+    formats: { max_rows: "int:group" }
+    template: '{"site": "{{site}}", "stage": "{{stage}}", "limit": {{limit}}, "limit_text": "{{limit|int:group}}", "orders": {{orders}}, "rates": {{rates}}, "at": "{{now}}"}'
 
 publish:
   abi:
@@ -1645,12 +2156,23 @@ publish:
       - name: build_report
         signature: "(string, integer) -> string"
         params: [ { name: region, type: string }, { name: max_rows, type: integer } ]
-        sources: [ orders, site, stage, limit ]
+        sources: [ orders, rates, site, stage, limit ]
         transform: report
       - name: note
         signature: "(string) -> bool"
         params: [ { name: text, type: string } ]
         update: { backend: notes, sql: "INSERT INTO notes (text) VALUES (:text)" }
+      - name: book                       # CALL finance.book_entry(p_region, p_amount, OUT entry_id)
+        signature: "(string, number) -> string"
+        params: [ { name: region, type: string }, { name: amount, type: number } ]
+        call:
+          backend: erp
+          procedure: finance.book_entry
+          kind: procedure
+          args:
+            - { name: p_region, param: region }
+            - { name: p_amount, param: amount }
+            - { name: entry_id, dir: out, type: integer }
       - name: headlines
         async: true
         signature: "(string) -> string"
@@ -1664,4 +2186,4 @@ publish:
 memory: { eviction: lru, on_overflow: spill }     # accepted; no effect yet
 ```
 
-(`headlines` has sources but no transform, so it returns the feed rows as JSON; `build_report` writes `/var/reports/<region>.json` because it uses the `report` transform and has the `region` parameter. The `year` binding comes from the environment while `region` comes from the method parameter of the same name.)
+(`headlines` has sources but no transform, so it returns the feed rows as JSON; `build_report` writes `/var/reports/<region>.json` because it uses the `report` transform and has the `region` parameter. The `year` binding comes from the environment while `region` comes from the method parameter of the same name. `rates` calls a PostgreSQL function whose arguments come from a method parameter, the environment and a literal; `book` calls a procedure and returns its OUT value as JSON. This one definition builds a component that links SQLite and libpq.)
