@@ -1,0 +1,6 @@
+# Frequencies in hertz, written the way people write them: plain, with exponents, as integers.
+- { name: Mains electricity (EU),       hz: 50 }
+- { name: FM radio station,             hz: 93.5e6 }
+- { name: Wi-Fi 2.4 GHz band,           hz: 2.4e9 }
+- { name: Caesium-133 hyperfine line,   hz: 9192631770 }
+- { name: Green light,                  hz: 5.45e14 }

@@ -1,0 +1,26 @@
+# Sample people. Addresses are split into components; the coordinates are the approximate
+# positions of well-known landmarks, used here as example office locations.
+- id: 1001
+  given_name: Ada
+  family_name: Lovelace
+  email: ada@example.org
+  address: { street: "Champ de Mars, 5 Avenue Anatole France", city: Paris, postal_code: "75007", country: France }
+  location: { lat: 48.85837, lon: 2.29448 }
+- id: 1002
+  given_name: Grace
+  family_name: Hopper
+  email: grace@example.org
+  address: { street: "20 W 34th St", city: New York, postal_code: "10001", country: USA }
+  location: { lat: 40.74844, lon: -73.98566 }
+- id: 1003
+  given_name: Hedy
+  family_name: Lamarr
+  email: hedy@example.org
+  address: { street: "Bennelong Point", city: Sydney, postal_code: "2000", country: Australia }
+  location: { lat: -33.85678, lon: 151.21526 }
+- id: 1004
+  given_name: Seiki
+  family_name: Tanaka
+  email: seiki@example.org
+  address: { street: "1 Chome-1-2 Oshiage, Sumida City", city: Tokyo, postal_code: "131-0045", country: Japan }
+  location: { lat: 35.71006, lon: 139.81071 }

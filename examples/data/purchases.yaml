@@ -1,0 +1,16 @@
+# Purchase records: the same cost recorded in four currencies, a tax rate, an order date.
+- item: Mass spectrometer service
+  ordered: "2025-03-05"
+  qty: 1
+  tax_rate: 0.0825
+  cost: { usd: 48250.5, eur: 44320.125, jpy: 7234680, kwd: 14852.3333 }
+- item: Cryostat liquid helium (100 L)
+  ordered: "2025-04-17T09:30:00Z"
+  qty: 4
+  tax_rate: 0.0825
+  cost: { usd: 1999.995, eur: -250, jpy: 312000.5, kwd: 0 }
+- item: Laser diode module (532 nm)
+  ordered: "2025-05-30"
+  qty: 12
+  tax_rate: 0.2
+  cost: { usd: 0.005, eur: 1234567.891, jpy: 1, kwd: 1.2345 }

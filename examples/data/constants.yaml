@@ -1,0 +1,7 @@
+# Physical constants (2019 SI values) as YAML records; the values are plain YAML numbers.
+- { name: Avogadro constant,            symbol: N_A, value: 6.02214076e23 }
+- { name: Planck constant,              symbol: h,   value: 6.62607015e-34 }
+- { name: Speed of light in vacuum,     symbol: c,   value: 299792458 }
+- { name: Elementary charge,            symbol: e,   value: 1.602176634e-19 }
+- { name: Boltzmann constant,           symbol: k_B, value: 1.380649e-23 }
+- { name: Newtonian constant of gravitation, symbol: G, value: 6.6743e-11 }
