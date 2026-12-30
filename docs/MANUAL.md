@@ -1120,6 +1120,30 @@ Pattern codes: `%Y %y %C` year · `%m %b %h %B` month · `%d %e` day · `%j` day
 
 **Text and pictures** — `text:W[:left|right|center][:ellipsis]` pads or cuts to width `W` (counted in characters, UTF-8 aware): `text:6:right` of `ab` → `    ab`; `text:5:ellipsis` of `abcdefgh` → `ab...`. `img[:TEMPLATE]` wraps the value in markup, `%s` standing for it: `img` → `<img src='a.png'/>`.
 
+**GPS coordinates** — `geo:lat` and `geo:lon` (`geo:lat|lon[:dd|dm|dms][:P][:ROUND]`) write a coordinate with a hemisphere letter instead of a sign, in decimal degrees, degrees and minutes, or degrees, minutes and seconds. `P` is the number of decimals of the last unit (defaults: `dd` 5, `dm` 3, `dms` 1). A latitude outside −90…90 or a longitude outside −180…180 is an error. Minutes and seconds are computed exactly and **carry** correctly (`10.9999999` as `dms` is `11°0′0.0″ N`).
+
+| Spec | Input | Output |
+|---|---|---|
+| `geo:lat` | `48.85837` | `48.85837° N` |
+| `geo:lon` | `-73.98566` | `73.98566° W` |
+| `geo:lat:dms` | `-33.85678` | `33°51′24.4″ S` |
+| `geo:lon:dms` | `151.21526` | `151°12′54.9″ E` |
+| `geo:lat:dm` | `-33.85678` | `33°51.407′ S` |
+| `geo:lat:dms:0` | `40.74844` | `40°44′54″ N` |
+| `geo:lat:dms` | `10.9999999` | `11°0′0.0″ N` |
+
+**URL encoding** — `url` percent-encodes a value for use inside a URL (RFC 3986: letters, digits and `- . _ ~` are kept; every other byte of the UTF-8 text becomes `%XX`). `url:path` also keeps `/`. Use it for any text you put in a link: `https://www.openstreetmap.org/search?query={{street|url}}`.
+
+| Spec | Input | Output |
+|---|---|---|
+| `url` | `Bennelong Point` | `Bennelong%20Point` |
+| `url` | `1 Chome-1-2 Oshiage, Sumida City` | `1%20Chome-1-2%20Oshiage%2C%20Sumida%20City` |
+| `url` | `é€` | `%C3%A9%E2%82%AC` |
+| `url` | `a&b=c?d#e` | `a%26b%3Dc%3Fd%23e` |
+| `url:path` | `a/b c` | `a/b%20c` |
+
+In an HTML template write `&amp;` between query parameters in the template text (`?mlat=…&amp;mlon=…`): text outside tags is copied exactly, while inserted values are escaped for you.
+
 **A complete example** (`examples/15_formatting.yaml`, called with revenue 1234567.891, margin 0.1834, mass 0.00275, clock 2.4e9, disk 5e9, Avogadro 6.02214076e23, uptime 90061 and a timestamp):
 
 ```text
@@ -1878,7 +1902,146 @@ sources:
 
 The definition generates and compiles (it is part of the test suite), and the ODBC calling code is exercised against two real ODBC drivers — but **no SQL Server or Oracle server was available**, so test this example against yours first ([§7.4.4](#744-what-has-been-verified)). The ODBC driver's exact name in `Driver={…}` must match `odbcinst -q -d` on the host.
 
-### 15.17 Patterns and anti-patterns
+### 15.17 People with address components and map hyperlinks (`19_people_maps`)
+
+**Goal.** Turn contact records — name, e-mail, an address split into components, GPS coordinates — into HTML cards with the coordinates in three notations and hyperlinks into a mapping service.
+
+The input is an ordinary YAML file (`data/people.yaml`); nested keys flatten to `address_city`, `location_lat`, …:
+
+```yaml
+- id: 1003
+  given_name: Hedy
+  family_name: Lamarr
+  email: hedy@example.org
+  address: { street: "Bennelong Point", city: Sydney, postal_code: "2000", country: Australia }
+  location: { lat: -33.85678, lon: 151.21526 }
+```
+
+The definition reaches the file two ways: as a **file source** (all records) and as a **`yaml` backend** queried with SQL (one record by id), then formats everything in the template:
+
+```yaml
+backends:
+  - { name: people_db, driver: yaml, uri: "data/people.yaml" }
+sources:
+  - { name: people, type: file, format: yaml, path_template: "data/people.yaml" }
+  - { name: p, type: sql, backend: people_db, sql: "SELECT * FROM people WHERE id = :id" }
+transforms:
+  - name: card
+    output_format: html
+    template: |
+      <h2>{{p.family_name}}, {{p.given_name}}</h2>
+      <address>{{p.address_street}}<br>{{p.address_postal_code}} {{p.address_city}}<br>{{p.address_country}}</address>
+      <p>GPS {{p.location_lat|geo:lat:dms}}, {{p.location_lon|geo:lon:dms}}<br>
+      decimal {{p.location_lat|dec:5}}, {{p.location_lon|dec:5}}<br>
+      degrees-minutes {{p.location_lat|geo:lat:dm}}, {{p.location_lon|geo:lon:dm}}</p>
+      <a href="https://www.openstreetmap.org/?mlat={{p.location_lat}}&amp;mlon={{p.location_lon}}#map=17/{{p.location_lat}}/{{p.location_lon}}">Open in OpenStreetMap</a>
+      | <a href="https://www.openstreetmap.org/search?query={{p.address_street|url}}%2C%20{{p.address_postal_code|url}}%20{{p.address_city|url}}%2C%20{{p.address_country|url}}">Search the address</a>
+      | <a href="https://www.google.com/maps/search/?api=1&amp;query={{p.location_lat}}%2C{{p.location_lon}}">Google Maps</a>
+```
+
+`card(1004)` returns (the Tokyo record, whose street contains a comma and spaces):
+
+```html
+<div class="person" id="p1004">
+<h2>Tanaka, Seiki</h2>
+<p><a href="mailto:seiki@example.org">seiki@example.org</a></p>
+<address>1 Chome-1-2 Oshiage, Sumida City<br>131-0045 Tokyo<br>Japan</address>
+<p>GPS 35°42′36.2″ N, 139°48′38.6″ E<br>
+decimal 35.71006, 139.81071<br>
+degrees-minutes 35°42.604′ N, 139°48.643′ E</p>
+<p><a href="https://www.openstreetmap.org/?mlat=35.71006&amp;mlon=139.81071#map=17/35.71006/139.81071">Open in OpenStreetMap</a>
+| <a href="https://www.openstreetmap.org/search?query=1%20Chome-1-2%20Oshiage%2C%20Sumida%20City%2C%20131-0045%20Tokyo%2C%20Japan">Search the address</a>
+| <a href="https://www.google.com/maps/search/?api=1&amp;query=35.71006%2C139.81071">Google Maps</a></p>
+</div>
+```
+
+The same file shows the southern and western hemispheres (`-33.85678` → `33.85678° S`, `-73.98566` → `73.98566° W`) in the `directory` method, which loops over all four people:
+
+```text
+4 people
+Lovelace | 48.85837° N, 2.29448° E | Paris
+Hopper | 40.74844° N, 73.98566° W | New York
+Lamarr | 33.85678° S, 151.21526° E | Sydney
+Tanaka | 35.71006° N, 139.81071° E | Tokyo
+```
+
+and `directory_links` renders each person as a hyperlink to their map position (`<li><a href="…?mlat=48.85837&amp;mlon=2.29448#map=15/…">Lovelace, Ada</a> &ndash; Paris (48.85837° N, 2.29448° E)</li>`).
+
+**Notes.** There are two kinds of link here. The *coordinate* link needs no encoding (numbers are safe in a URL); the *address-search* link needs `|url` because street names contain spaces, commas and non-ASCII letters. To link to another mapping service, change only the URL text in the template. The coordinates in this sample are approximate positions of well-known landmarks used as example office locations.
+
+### 15.18 YAML records formatted as money and as scientific numbers (`20_yaml_records_formatting`)
+
+**Goal.** Keep raw numbers in YAML records and decide presentation in the definition.
+
+*Currency.* One record per purchase, the cost recorded in four currencies (nested keys flatten to `cost_usd`, `cost_eur`, …):
+
+```yaml
+- item: Mass spectrometer service
+  ordered: "2025-03-05"
+  qty: 1
+  tax_rate: 0.0825
+  cost: { usd: 48250.5, eur: 44320.125, jpy: 7234680, kwd: 14852.3333 }
+```
+
+The transform gives each column its own default format and writes only `{{purchases}}`:
+
+```yaml
+transforms:
+  - name: purchases_csv
+    output_format: csv
+    formats:
+      cost_usd: "cur:USD:group"
+      cost_eur: "cur:EUR:eu:suffix:group"
+      cost_jpy: "cur:JPY:group"
+      cost_kwd: "cur:KWD:group"
+      tax_rate: "pct:2"
+      qty:      "int"
+      ordered:  "date:%d %b %Y"
+    template: "{{purchases}}"
+```
+
+Result (each currency uses its own symbol, placement and number of decimals; the values containing commas are quoted by the CSV escaping):
+
+```csv
+cost_eur,cost_jpy,cost_kwd,cost_usd,item,ordered,qty,tax_rate
+"44.320,13 €","¥7,234,680","KWD 14,852.333","$48,250.50",Mass spectrometer service,05 Mar 2025,1,8.25%
+"-250,00 €","¥312,001",KWD 0.000,"$2,000.00",Cryostat liquid helium (100 L),17 Apr 2025,4,8.25%
+"1.234.567,89 €",¥1,KWD 1.235,$0.01,Laser diode module (532 nm),30 May 2025,12,20.00%
+```
+
+Note the rounding on exact digits: `44320.125` → `44.320,13 €`, `1999.995` → `$2,000.00`, `312000.5` → `¥312,001`, `0.005` → `$0.01`, `1.2345` → `KWD 1.235` (three decimals for the Kuwaiti dinar, none for the yen).
+
+*Scientific numbers.* Constants stored as plain YAML numbers (`value: 6.02214076e23`) are shown twice per line, in scientific and in engineering notation:
+
+```yaml
+template: |
+  {{#constants}}
+  {{name}} ({{symbol}}): {{value|sci:4}} = {{value|eng:3}}
+  {{/constants}}
+```
+
+```text
+Avogadro constant (N_A): 6.0221e+23 = 602.214e+21
+Planck constant (h): 6.6261e-34 = 662.607e-36
+Speed of light in vacuum (c): 2.9979e+08 = 299.792e+06
+Elementary charge (e): 1.6022e-19 = 160.218e-21
+Boltzmann constant (k_B): 1.3806e-23 = 13.806e-24
+Newtonian constant of gravitation (G): 6.6743e-11 = 66.743e-12
+```
+
+*SI measurements.* Frequencies in hertz (`hz: 93.5e6`, `hz: 9192631770`) with `{{hz|measure:Hz}}`:
+
+```text
+Mains electricity (EU): 50 Hz
+FM radio station: 93.5 MHz
+Wi-Fi 2.4 GHz band: 2.4 GHz
+Caesium-133 hyperfine line: 9.19 GHz
+Green light: 545 THz
+```
+
+**Notes.** A format spec is fixed text, so one column has one currency; record several currencies as several columns, as here. Quote values that must stay text (`ordered: "2025-03-05"`); plain YAML numbers keep full precision from the shortest decimal text, so `1999.995` really rounds to `2,000.00`.
+
+### 15.19 Patterns and anti-patterns
 
 | Do | Don't |
 |---|---|
@@ -1909,9 +2072,9 @@ python3 tests/test_examples.py --show    # also print every call and its output
 | `test_ee.cpp` (164) | Each parser and writer: well-formed, malformed and edge inputs; round trips; type rules; depth limits; a 12,000-case mutation fuzz (no crashes, no hangs). Built with ASan + UBSan. |
 | `test_udb.cpp` (92) | Every file driver reads, writes, updates and deletes; CSV order and quoting preserved; reading never rewrites; the former data-loss cases; the SQL subset; SQLite errors and blobs. |
 | `test_wt.cpp` (28) | WebTable loading, lossless save, separators, quoting, multi-line values, fuzzy matching, every error. |
-| `test_vf.cpp` (286) | The formatting layer: every spec family with hand-computed expected outputs (rounding modes, locales, currencies, SI prefixes, byte units, calendar arithmetic, time zones, durations, errors) and the shared valid/invalid spec table. |
-| `test_gen.py` (184) | The generator end to end: it generates components, compiles them, **calls the exported ABI** and compares results; format-spec validator parity with the C++ parser; 33 definitions that must be rejected with a clean message. |
-| `test_examples.py` (67) | Every file in `examples/` is generated, compiled and (where it has calls) executed; outputs, written files and the CSV write-back are asserted. |
+| `test_vf.cpp` (327) | The formatting layer: every spec family with hand-computed expected outputs (rounding modes, locales, currencies, SI prefixes, byte units, GPS coordinates, URL encoding, calendar arithmetic, time zones, durations, errors) and the shared valid/invalid spec table. |
+| `test_gen.py` (196) | The generator end to end: it generates components, compiles them, **calls the exported ABI** and compares results; format-spec validator parity with the C++ parser; 33 definitions that must be rejected with a clean message. |
+| `test_examples.py` (75) | Every file in `examples/` is generated, compiled and (where it has calls) executed; outputs, written files and the CSV write-back are asserted. |
 | `enterprise/run.sh` → `test_enterprise.cpp` (83) | **Live servers.** The PostgreSQL, MySQL/MariaDB and ODBC drivers against real PostgreSQL 16 and MariaDB 10.11: bound parameters, injection attempts, NULLs, Unicode, functions, procedures with OUT/INOUT, several result sets, raised errors, unreachable servers. Run under ASan/UBSan. |
 | `enterprise/component.sh` → `test_component.py` (9) | Generated enterprise components are **built with their own CMake**, loaded with `dlopen` and called against the live servers. |
 
