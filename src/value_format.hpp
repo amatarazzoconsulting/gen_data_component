@@ -18,6 +18,8 @@
 //   localdate:PATTERN | localtime:PATTERN | localdatetime:PATTERN   (system time zone)
 //   text:W[:left|right|center][:ellipsis]
 //   img:TEMPLATE            (%s is replaced by the value)
+//   geo:lat|lon[:dd|dm|dms][:P][:ROUND]    GPS coordinate: 48.85837° N | 48°51.502′ N | 48°51′30.1″ N
+//   url[:path]              percent-encode for a URL (RFC 3986); :path keeps '/'
 //
 //   ROUND  = nearest (half away from zero, default) | even (banker's) | up (toward +inf)
 //            | down (toward -inf) | trunc
@@ -56,7 +58,7 @@ namespace vf {
 using Value = std::variant<std::monostate, bool, long long, double, std::string>;
 struct format_error : std::runtime_error { using std::runtime_error::runtime_error; };
 
-enum class Kind { Plain, Int, Dec, Sci, Eng, Sig, Hex, Oct, Bin, Pct, Cur, Bytes, Bits, Measure, Dur, Text, Date, Img };
+enum class Kind { Plain, Int, Dec, Sci, Eng, Sig, Hex, Oct, Bin, Pct, Cur, Bytes, Bits, Measure, Dur, Text, Date, Img, Geo, Url };
 enum class Round { Nearest, Even, Up, Down, Trunc };
 enum class DateKind { Date, Time, DateTime };
 enum class Align { Left, Right, Center };
@@ -304,6 +306,8 @@ inline Spec parse(const std::string& spec_in) {
     else if (head == "measure" || head == "si") f.kind = Kind::Measure;
     else if (head == "dur" || head == "duration") f.kind = Kind::Dur;
     else if (head == "text") f.kind = Kind::Text;
+    else if (head == "geo") f.kind = Kind::Geo;
+    else if (head == "url" || head == "urlencode") f.kind = Kind::Url;
     else throw bad("unknown format '" + head + "'");
 
     std::stringstream ss(rest); std::string tok;
@@ -315,14 +319,14 @@ inline Spec parse(const std::string& spec_in) {
         const bool numeric_kind = k == Kind::Int || k == Kind::Dec || k == Kind::Pct || k == Kind::Cur || k == Kind::Plain;
         if (lt == "group" && (numeric_kind || k == Kind::Measure || k == Kind::Bytes || k == Kind::Bits)) f.group = true;
         else if (lt == "nogroup" && numeric_kind) f.nogroup = true;
-        else if (round_token(lt, r) && (numeric_kind || k == Kind::Bytes || k == Kind::Bits || k == Kind::Measure || k == Kind::Sci)) f.rounding = r;
+        else if (round_token(lt, r) && (numeric_kind || k == Kind::Bytes || k == Kind::Bits || k == Kind::Measure || k == Kind::Sci || k == Kind::Geo)) f.rounding = r;
         else if (locale_token(lt, f.loc) && (numeric_kind || k == Kind::Bytes || k == Kind::Measure)) {}
         else if (all_digits(lt)) {
             int n = std::atoi(lt.c_str());
             if (n > 60) throw bad("number " + lt + " is too large");
             if (k == Kind::Text) f.width = n;
             else if (k == Kind::Hex || k == Kind::Oct || k == Kind::Bin) f.width = n;
-            else if (k == Kind::Plain || k == Kind::Dur) throw bad("'" + lt + "' is not allowed here");
+            else if (k == Kind::Plain || k == Kind::Dur || k == Kind::Url) throw bad("'" + lt + "' is not allowed here");
             else f.precision = n;
         }
         else if (lt == "upper" && (k == Kind::Hex || k == Kind::Sci)) f.upper = true;
@@ -340,11 +344,15 @@ inline Spec parse(const std::string& spec_in) {
         else if (k == Kind::Dur && (lt == "days" || lt == "short" || lt == "long" || lt == "clock" || lt == "iso")) f.style = lt;
         else if (k == Kind::Text && (lt == "left" || lt == "right" || lt == "center")) f.align = lt == "left" ? Align::Left : lt == "right" ? Align::Right : Align::Center;
         else if (k == Kind::Text && lt == "ellipsis") f.ellipsis = true;
+        else if (k == Kind::Geo && (lt == "lat" || lt == "lon")) f.unit = lt;
+        else if (k == Kind::Geo && (lt == "dd" || lt == "dm" || lt == "dms")) f.style = lt;
+        else if (k == Kind::Url && lt == "path") f.style = "path";
         else throw bad("unknown option '" + tok + "'");
     }
     if (f.kind == Kind::Cur && f.unit.empty()) f.unit = "USD";
     if (f.kind == Kind::Measure && f.unit.empty()) throw bad("measure needs a unit, e.g. measure:Hz");
     if (f.kind == Kind::Sig && f.precision < 0) f.precision = 3;
+    if (f.kind == Kind::Geo && f.unit.empty()) throw bad("geo needs an axis, e.g. geo:lat or geo:lon");
     return f;
 }
 
@@ -549,6 +557,47 @@ inline std::string format_size(const Spec& f, const Value& v) {
     return with_sign(r, render_decimal(r, f.group, f.loc), false) + " " + label(idx);
 }
 
+// decimal * small integer, exactly
+inline Decimal mul_small(const Decimal& d, unsigned k) {
+    std::string digits = d.ip + d.fp; unsigned carry = 0;
+    for (size_t i = digits.size(); i-- > 0;) { unsigned x = (unsigned)(digits[i] - '0') * k + carry; digits[i] = (char)('0' + x % 10); carry = x / 10; }
+    std::string head; while (carry) { head.insert(head.begin(), (char)('0' + carry % 10)); carry /= 10; }
+    digits = head + digits;
+    Decimal r; r.neg = d.neg; size_t fl = d.fp.size();
+    if (digits.size() <= fl) digits = std::string(fl - digits.size() + 1, '0') + digits;
+    r.ip = digits.substr(0, digits.size() - fl); r.fp = digits.substr(digits.size() - fl); normalize(r); return r;
+}
+// GPS coordinate: hemisphere letter instead of a sign; decimal degrees, degrees + minutes, or degrees + minutes + seconds.
+inline std::string format_geo(const Spec& f, const Value& v) {
+    Decimal d = to_decimal(v, f.text); bool neg = d.neg && !is_zero(d); d.neg = false;
+    const bool lat = f.unit == "lat";
+    if (to_ld(d) > (lat ? 90.0L : 180.0L)) throw format_error("format '" + f.text + "': " + (lat ? "latitude must be between -90 and 90" : "longitude must be between -180 and 180"));
+    const std::string hemi = lat ? (neg ? "S" : "N") : (neg ? "W" : "E"), style = f.style.empty() ? "dd" : f.style;
+    const char* deg = "\xC2\xB0", *min = "\xE2\x80\xB2", *sec = "\xE2\x80\xB3";
+    int p = f.precision >= 0 ? f.precision : style == "dd" ? 5 : style == "dm" ? 3 : 1;
+    if (style == "dd") { round_to(d, p, f.rounding); return render_decimal(d, false, f.loc) + deg + " " + hemi; }
+    long long dg = std::stoll(d.ip); Decimal frac; frac.fp = d.fp;
+    Decimal m = mul_small(frac, 60);
+    if (style == "dm") {
+        round_to(m, p, f.rounding);
+        if (std::stoll(m.ip) >= 60) { m = Decimal(); round_to(m, p, f.rounding); ++dg; }
+        return std::to_string(dg) + deg + render_decimal(m, false, f.loc) + min + " " + hemi;
+    }
+    long long mi = std::stoll(m.ip); Decimal mf; mf.fp = m.fp;
+    Decimal sc = mul_small(mf, 60); round_to(sc, p, f.rounding);
+    if (std::stoll(sc.ip) >= 60) { sc = Decimal(); round_to(sc, p, f.rounding); ++mi; }
+    if (mi >= 60) { mi -= 60; ++dg; }
+    return std::to_string(dg) + deg + std::to_string(mi) + min + render_decimal(sc, false, f.loc) + sec + " " + hemi;
+}
+inline std::string url_encode(const std::string& s, bool keep_slash) {
+    static const char* hex = "0123456789ABCDEF"; std::string out;
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~' || (keep_slash && c == '/')) out += (char)c;
+        else { out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
+    }
+    return out;
+}
+
 inline std::string apply(const Spec& f, const Value& v) {
     if (std::holds_alternative<std::monostate>(v)) return "";
     const std::string& st = f.text;
@@ -598,6 +647,8 @@ inline std::string apply(const Spec& f, const Value& v) {
     case Kind::Sig: { double x = (double)to_ld(to_decimal(v, st)); char b[64]; std::snprintf(b, sizeof b, "%.*g", f.precision < 1 ? 1 : f.precision, x); return b; }
     case Kind::Measure: return format_measure(f, v);
     case Kind::Bytes: case Kind::Bits: return format_size(f, v);
+    case Kind::Geo: return format_geo(f, v);
+    case Kind::Url: return url_encode(plain_text(v), f.style == "path");
     }
     return plain_text(v);
 }

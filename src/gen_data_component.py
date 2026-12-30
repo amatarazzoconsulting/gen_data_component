@@ -152,7 +152,7 @@ FMT_KINDS = {"plain": "plain", "int": "int", "integer": "int", "dec": "dec", "de
              "sci": "sci", "scientific": "sci", "eng": "eng", "engineering": "eng", "sig": "sig", "hex": "hex",
              "oct": "oct", "bin": "bin", "binary": "bin", "pct": "pct", "percent": "pct", "cur": "cur", "currency": "cur",
              "bytes": "bytes", "size": "bytes", "bits": "bits", "bitrate": "bits", "measure": "measure", "si": "measure",
-             "dur": "dur", "duration": "dur", "text": "text"}
+             "dur": "dur", "duration": "dur", "text": "text", "geo": "geo", "url": "url", "urlencode": "url"}
 FMT_LITERAL_HEADS = {"date", "time", "datetime", "localdate", "localtime", "localdatetime", "img", "picture"}
 FMT_ROUND = {"nearest", "half-up", "even", "bankers", "up", "ceil", "down", "floor", "trunc"}
 FMT_LOCALE = {"us", "en", "eu", "de", "fr", "ch", "in"}
@@ -180,17 +180,18 @@ def check_format_spec(spec):
         return f"unknown format '{head}'"
     numeric = kind in ("int", "dec", "pct", "cur", "plain")
     unit_seen = False
+    axis_seen = False
     for tok in rest.split(":"):
         if not tok:
             continue
         lt = tok.lower()
         if lt == "group" and (numeric or kind in ("measure", "bytes", "bits")): continue
         if lt == "nogroup" and numeric: continue
-        if lt in FMT_ROUND and (numeric or kind in ("bytes", "bits", "measure", "sci")): continue
+        if lt in FMT_ROUND and (numeric or kind in ("bytes", "bits", "measure", "sci", "geo")): continue
         if lt in FMT_LOCALE and (numeric or kind in ("bytes", "measure")): continue
         if lt.isdigit():
             if int(lt) > 60: return f"number {lt} is too large"
-            if kind in ("plain", "dur"): return f"'{lt}' is not allowed here"
+            if kind in ("plain", "dur", "url"): return f"'{lt}' is not allowed here"
             continue
         if lt == "upper" and kind in ("hex", "sci"): continue
         if lt == "pad0" and kind in ("hex", "oct", "bin"): continue
@@ -207,9 +208,15 @@ def check_format_spec(spec):
             unit_seen = True; continue
         if kind == "dur" and lt in ("days", "short", "long", "clock", "iso"): continue
         if kind == "text" and lt in ("left", "right", "center", "ellipsis"): continue
+        if kind == "geo" and lt in ("lat", "lon", "dd", "dm", "dms"):
+            if lt in ("lat", "lon"): axis_seen = True
+            continue
+        if kind == "url" and lt == "path": continue
         return f"unknown option '{tok}'"
     if kind == "measure" and not unit_seen:
         return "measure needs a unit, e.g. measure:Hz"
+    if kind == "geo" and not axis_seen:
+        return "geo needs an axis, e.g. geo:lat or geo:lon"
     return None
 
 
