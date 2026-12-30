@@ -10,7 +10,7 @@ Read CSV · TSV · JSON · JSON Lines · XML · YAML · INI · RSS · Atom · We
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![C++17 | C++20](https://img.shields.io/badge/C%2B%2B-17%20%7C%2020-00599C?logo=cplusplus&logoColor=white)](docs/MANUAL.md#2-requirements-and-installation)
-[![Checks: 913 passing](https://img.shields.io/badge/checks-913%20passing-brightgreen)](#testing)
+[![Checks: 974 passing](https://img.shields.io/badge/checks-974%20passing-brightgreen)](#testing)
 [![Live databases: PostgreSQL + MariaDB](https://img.shields.io/badge/live%20DB%20tests-PostgreSQL%20%2B%20MariaDB-336791?logo=postgresql&logoColor=white)](docs/MANUAL.md#744-what-has-been-verified)
 [![ODBC: SQL Server | Oracle | Db2](https://img.shields.io/badge/ODBC-SQL%20Server%20%7C%20Oracle%20%7C%20Db2-lightgrey)](docs/MANUAL.md#744-what-has-been-verified)
 [![Sanitizers: ASan + UBSan](https://img.shields.io/badge/sanitizers-ASan%20%2B%20UBSan-success)](#testing)
@@ -58,7 +58,7 @@ The generator does the careful work at **generation time** so the component is s
 - **Enterprise databases.** Native PostgreSQL (libpq), MySQL/MariaDB and ODBC drivers (SQL Server, Oracle, Db2 …) with **server-side parameter binding** and **stored procedures and functions**: IN, OUT and INOUT arguments, multiple result sets, return codes.
 - **A formatting layer.** `{{total|cur:USD:group}}`, `{{ratio|pct:1}}`, `{{latency|measure:s}}` → `12.3 µs`, `{{disk|bytes:1:iec}}` → `4.7 GiB`, `{{when|date:%d/%m/%Y}}`, scientific and engineering notation, banker's rounding, six number locales — computed on exact decimal digits, so `1.005` really rounds to `1.01`.
 - **Failures are values, never crashes.** Every exported function returns `{ok:false, err:"…"}` on error; no exception crosses the ABI.
-- **Tested hard.** 913 checks under AddressSanitizer and UBSan: a 12,000-case parser fuzz, 286 formatting cases checked by hand, and the database drivers run against **live PostgreSQL and MariaDB servers**.
+- **Tested hard.** 974 checks under AddressSanitizer and UBSan: a 12,000-case parser fuzz, 327 formatting cases checked by hand, and the database drivers run against **live PostgreSQL and MariaDB servers**.
 
 ## Quick start
 
@@ -162,6 +162,8 @@ Every file in [`examples/`](examples) is generated, compiled and **executed** by
 | [`15_formatting.yaml`](examples/15_formatting.yaml) | the formatting layer: money, %, SI units, byte sizes, scientific notation, durations, dates, default column formats |
 | [`16_enterprise_postgres.yaml`](examples/16_enterprise_postgres.yaml) | PostgreSQL: bound queries, a set-returning function, a procedure with INOUT, a function with OUT |
 | [`17_enterprise_mariadb.yaml`](examples/17_enterprise_mariadb.yaml) | MariaDB/MySQL procedures: result sets, OUT values via `outputs_source`, side-effect calls |
+| [`19_people_maps.yaml`](examples/19_people_maps.yaml) | people records → HTML cards: address components, GPS in decimal / degrees-minutes / DMS, hyperlinks into OpenStreetMap and Google Maps |
+| [`20_yaml_records_formatting.yaml`](examples/20_yaml_records_formatting.yaml) | YAML records formatted as money in four currencies, scientific and engineering notation, SI-scaled frequencies |
 | [`18_enterprise_odbc.yaml`](examples/18_enterprise_odbc.yaml) | SQL Server and Oracle through ODBC (generated and compiled; **not run against those servers**) |
 
 ## Command line
@@ -189,7 +191,7 @@ src/
   value_format.hpp        the formatting layer ({{value|spec}})
   udb_enterprise.hpp      PostgreSQL, MySQL/MariaDB and ODBC drivers (included by universal_db.hpp)
   gencontainer.hpp        value types shared by generated code
-examples/                 18 definitions + sample data (16 run in the test suite, 16–17 against live servers)
+examples/                 20 definitions + sample data (run in the test suite; 16–17 also against live servers)
 tests/                    parser, driver, WebTable, formatting, generator, example and live-database suites
 patches/                  one required fix for the gen_desktop SDK header (see below)
 docs/MANUAL.md            the production manual
@@ -228,9 +230,9 @@ bash tests/run_all.sh
 | `test_ee.cpp` | 164 | every parser and writer, error cases, 12,000-case mutation fuzz |
 | `test_udb.cpp` | 92 | all file drivers, SQL subset, SQLite errors, data-loss regressions |
 | `test_wt.cpp` | 28 | WebTable parse, save, round-trip, fuzzy matching, errors |
-| `test_vf.cpp` | 286 | the formatting layer: rounding, locales, currencies, SI, byte units, dates, durations, errors |
-| `test_gen.py` | 184 | generator end to end: compile, call the exported ABI, format-spec validator parity, 33 rejection cases |
-| `test_examples.py` | 67 | every example generated, compiled and run |
+| `test_vf.cpp` | 327 | the formatting layer: rounding, locales, currencies, SI, byte units, dates, durations, errors |
+| `test_gen.py` | 196 | generator end to end: compile, call the exported ABI, format-spec validator parity, 33 rejection cases |
+| `test_examples.py` | 75 | every example generated, compiled and run |
 | `enterprise/run.sh` | 83 | **live PostgreSQL 16 and MariaDB 10.11**: native and ODBC drivers, bound parameters, procedures, OUT/INOUT, result sets, errors |
 | `enterprise/component.sh` | 9 | generated enterprise components built with their own CMake and called against the live servers |
 
