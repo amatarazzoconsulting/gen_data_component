@@ -1,0 +1,38 @@
+# YAML records formatted from the definition: money in four currencies, scientific and engineering notation,
+# SI-scaled frequencies. The data are ordinary YAML records; every presentation choice is in this file.
+metadata: { name: yaml_records_formatting, version: 1.0.0, kind: library_component }
+
+sources:
+  - { name: purchases,   type: file, format: yaml, path_template: "data/purchases.yaml" }
+  - { name: constants,   type: file, format: yaml, path_template: "data/constants.yaml" }
+  - { name: frequencies, type: file, format: yaml, path_template: "data/frequencies.yaml" }
+
+transforms:
+  - name: purchases_csv
+    output_format: csv
+    formats:                                   # one default per column; nested YAML keys are flattened (cost.usd -> cost_usd)
+      cost_usd: "cur:USD:group"
+      cost_eur: "cur:EUR:eu:suffix:group"
+      cost_jpy: "cur:JPY:group"
+      cost_kwd: "cur:KWD:group"
+      tax_rate: "pct:2"
+      qty:      "int"
+      ordered:  "date:%d %b %Y"
+    template: "{{purchases}}"
+  - name: constants_text
+    template: |
+      {{#constants}}
+      {{name}} ({{symbol}}): {{value|sci:4}} = {{value|eng:3}}
+      {{/constants}}
+  - name: frequencies_text
+    template: |
+      {{#frequencies}}
+      {{name}}: {{hz|measure:Hz}}
+      {{/frequencies}}
+
+publish:
+  abi:
+    methods:
+      - { name: purchases,   signature: "() -> string", sources: [ purchases ],   transform: purchases_csv }
+      - { name: constants,   signature: "() -> string", sources: [ constants ],   transform: constants_text }
+      - { name: frequencies, signature: "() -> string", sources: [ frequencies ], transform: frequencies_text }

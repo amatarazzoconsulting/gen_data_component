@@ -1,0 +1,47 @@
+# People with address components rendered as an HTML card: GPS coordinates in three notations, and hyperlinks
+# to a mapping service built from the coordinates and from the address text (percent-encoded with |url).
+metadata: { name: people_maps, version: 1.0.0, kind: library_component }
+
+backends:
+  - { name: people_db, driver: yaml, uri: "data/people.yaml" }       # the YAML records used as a table
+
+sources:
+  - { name: people, type: file, format: yaml, path_template: "data/people.yaml" }   # all records
+  - { name: p, type: sql, backend: people_db, sql: "SELECT * FROM people WHERE id = :id" }   # one record
+
+transforms:
+  - name: card
+    output_format: html
+    template: |
+      <div class="person" id="p{{id}}">
+      <h2>{{p.family_name}}, {{p.given_name}}</h2>
+      <p><a href="mailto:{{p.email}}">{{p.email}}</a></p>
+      <address>{{p.address_street}}<br>{{p.address_postal_code}} {{p.address_city}}<br>{{p.address_country}}</address>
+      <p>GPS {{p.location_lat|geo:lat:dms}}, {{p.location_lon|geo:lon:dms}}<br>
+      decimal {{p.location_lat|dec:5}}, {{p.location_lon|dec:5}}<br>
+      degrees-minutes {{p.location_lat|geo:lat:dm}}, {{p.location_lon|geo:lon:dm}}</p>
+      <p><a href="https://www.openstreetmap.org/?mlat={{p.location_lat}}&amp;mlon={{p.location_lon}}#map=17/{{p.location_lat}}/{{p.location_lon}}">Open in OpenStreetMap</a>
+      | <a href="https://www.openstreetmap.org/search?query={{p.address_street|url}}%2C%20{{p.address_postal_code|url}}%20{{p.address_city|url}}%2C%20{{p.address_country|url}}">Search the address</a>
+      | <a href="https://www.google.com/maps/search/?api=1&amp;query={{p.location_lat}}%2C{{p.location_lon}}">Google Maps</a></p>
+      </div>
+  - name: directory
+    template: |
+      {{people.count}} people
+      {{#people}}
+      {{family_name}} | {{location_lat|geo:lat}}, {{location_lon|geo:lon}} | {{address_city}}
+      {{/people}}
+  - name: directory_links
+    output_format: html
+    template: |
+      <ul>
+      {{#people}}
+      <li><a href="https://www.openstreetmap.org/?mlat={{location_lat}}&amp;mlon={{location_lon}}#map=15/{{location_lat}}/{{location_lon}}">{{family_name}}, {{given_name}}</a> &ndash; {{address_city}} ({{location_lat|geo:lat}}, {{location_lon|geo:lon}})</li>
+      {{/people}}
+      </ul>
+
+publish:
+  abi:
+    methods:
+      - { name: card,            signature: "(integer) -> string", params: [ { name: id, type: integer } ], sources: [ p ], transform: card }
+      - { name: directory,       signature: "() -> string", sources: [ people ], transform: directory }
+      - { name: directory_links, signature: "() -> string", sources: [ people ], transform: directory_links }
